@@ -1,0 +1,78 @@
+{
+  "previous_commit": "a592102eb952137e9f4516c9b71a18a90a361396",
+  "previous_image": "sha256:b5d84c8ee11584f6592ba8197e1355392d05227b96ca6b379f114b78a6e63151",
+  "image": "sha256:75d98f8cbdebcf7221c1f230922d2f7f91064d2486dee4b14deb27f17fe3e89c",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One 8,192-token MATH-500 #133 prompt on one MI50 and one KFD queue per build, mounted W8A8 target and FP16 DFlash2. The previous release uses single-row verification for both configurations. Decode excludes the first token. Each throughput figure covers one request.",
+  "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+  "requests": {
+    "cold": {
+      "settings": {
+        "temperature": 0,
+        "seed": 20261127,
+        "repetition_penalty": 1.01,
+        "frequency_penalty": 0.025,
+        "presence_penalty": 0.1,
+        "max_tokens": 768
+      },
+      "cached_tokens": 0,
+      "previous_prefill_tps": 2241.51,
+      "prefill_tps": 2241.55,
+      "previous_decode_tps": 69.52,
+      "decode_tps": 111.89,
+      "previous_output_tokens": 151,
+      "output_tokens": 138,
+      "previous_output_ids_sha256": "aa9d86f76bd476c8b928e39867b72f9b0e828dae6276c18ff960cf54f0bd64fe",
+      "output_ids_sha256": "9ba7161c06184f7c21b5709d6dc44a9d5fe579f543787bb8b2a8b21926c28163",
+      "common_output_prefix_tokens": 10,
+      "rounds": 30,
+      "proposed": 156,
+      "accepted": 106,
+      "reused_first_draft_window_rows": 0,
+      "first_draft_window_rows": 2048,
+      "answer_on_both_builds": "\\boxed{120^\\circ}"
+    },
+    "boundary": {
+      "settings": {
+        "temperature": 1.25,
+        "seed": 71,
+        "top_k": 3,
+        "frequency_penalty": 0.75,
+        "presence_penalty": 0.5,
+        "min_tokens": 19,
+        "max_tokens": 32,
+        "logit_bias": {
+          "200006": 160
+        },
+        "logprobs": 20
+      },
+      "cached_tokens": 8192,
+      "previous_prefill_tps": 0.0,
+      "prefill_tps": 0.0,
+      "previous_decode_tps": 62.47,
+      "decode_tps": 67.57,
+      "previous_output_tokens": 20,
+      "output_tokens": 20,
+      "previous_output_ids_sha256": "0a10fa3bf1eb51f1e312ce03639a2dd9dad7aab171adc8dfcb1ca5fcff60f2c3",
+      "output_ids_sha256": "157881fa5e84776065297be7684e8df3cf944341b5a6f355a30c8bf48181926e",
+      "common_output_prefix_tokens": 8,
+      "rounds": 6,
+      "proposed": 36,
+      "accepted": 13,
+      "reused_first_draft_window_rows": 2040,
+      "first_draft_window_rows": 2048,
+      "checks": {
+        "independently_reconstructed": 19,
+        "first_legal_stop_position": 20,
+        "draws_changed_by_output_penalties": 1
+      },
+      "stop_raw_logprob": -40.21728515625,
+      "stop_in_raw_top20": false,
+      "reference": "Use the PCG(71,42) uniform at each committed position and the original target top-20 logprobs. Mask EOS before 19 generated tokens, subtract counts times 0.75 and a 0.5 presence penalty from previously emitted tokens, retain top three including ties, then sample at temperature 1.25. At each position the adjusted third score exceeds the largest possible omitted score. The twentieth emitted token is EOS after its bias becomes effective."
+    }
+  },
+  "archive_sha256": "2d798a88013928ce93f1d42b2548de74c0b0235008dd3faac27ca91f9871ba25"
+}

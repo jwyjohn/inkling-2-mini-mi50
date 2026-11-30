@@ -2,8 +2,6 @@ package inkling
 
 import (
 	"fmt"
-	"math"
-	"math/rand/v2"
 	"slices"
 	"time"
 	"unsafe"
@@ -54,9 +52,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 	}
 	res := &model.Result{PromptTokens: n}
-	speculative := req.Params.RepetitionPenalty == 1 && req.Params.FrequencyPenalty == 0 && req.Params.PresencePenalty == 0 && len(req.Params.LogitBias) == 0 && len(req.Params.AllowedTokens) == 0 && req.MinTokens == 0
-	directGreedy := speculative && req.Params.Greedy()
-	e.scores = !directGreedy || req.Logprobs >= 0
 	old := e.cache
 	e.ResetCache() // A cancelled or failed generation may overwrite the physical rings.
 	start := time.Now()
@@ -111,34 +106,17 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	res.CachedTokens = hit
 	tokens := slices.Clone(req.Prompt)
-	rngSeed := rand.Uint64()
-	if req.Seed != nil {
-		rngSeed = *req.Seed
-	}
-	rng := rand.New(rand.NewPCG(rngSeed, 42))
-	var state *sample.State
-	if !speculative {
-		state = sample.NewState(vocab, req.Prompt)
-	}
+	sampler := newTargetSampler(req)
+	directGreedy := sampler.deviceGreedy(0)
+	e.scores = !directGreedy || req.Logprobs >= 0
 	resultStep := func(id int32, row int) model.Step {
 		step := model.Step{Token: id}
 		if !e.scores {
 			return step
 		}
 		raw := unsafe.Slice((*float32)(unsafe.Add(e.stage.Ptr(), row*vocab*4)), vocab)
-		if !speculative {
-			v := slices.Clone(raw)
-			if res.Output < req.MinTokens {
-				for stop := range req.StopTokens {
-					if stop >= 0 && int(stop) < vocab {
-						v[stop] = float32(math.Inf(-1))
-					}
-				}
-			}
-			sample.Penalize(v, &req.Params, state)
-			step.Token = sample.Draw(v, &req.Params, rng)
-		} else if !directGreedy {
-			step.Token = sample.Draw(raw, &req.Params, rng)
+		if !directGreedy {
+			step.Token = sampler.draw(raw, res.Output)
 		}
 		if req.Logprobs >= 0 {
 			step.LogProb, step.Top = sample.LogSoftmaxTop(raw, step.Token, req.Logprobs)
@@ -186,8 +164,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	deliver := func(x model.Step) bool {
 		res.Output++
 		tokens = append(tokens, x.Token)
-		if state != nil {
-			state.Observe(x.Token)
+		if sampler.history != nil {
+			sampler.history.Observe(x.Token)
 		}
 		if !emit(x) {
 			return false
@@ -252,7 +230,10 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		anchor := len(tokens) - 1
 		limit := min(7, req.MaxTokens-res.Output-1)
 		var proposed []int32
-		if speculative && limit > 0 {
+		// Keep the sampling mode fixed across a block that crosses MinTokens.
+		directGreedy = sampler.deviceGreedy(res.Output)
+		e.scores = !directGreedy || req.Logprobs >= 0
+		if len(req.Params.AllowedTokens) == 0 && limit > 0 {
 			if round > 0 {
 				depth.observe(acceptedLast, tokens[anchor])
 			}
@@ -314,7 +295,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 				}
 			}
 			for i, id := range path {
-				if !req.IgnoreEOS && req.StopTokens[id] {
+				if req.StopTokens[id] && (!req.IgnoreEOS || res.Output+i < req.MinTokens) {
 					path, confidence = path[:i], confidence[:i]
 					break
 				}

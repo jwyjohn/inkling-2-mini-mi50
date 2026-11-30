@@ -5,6 +5,7 @@ package sample
 
 import (
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"sort"
 )
@@ -71,10 +72,10 @@ func Penalize(lg []float32, p *Params, st *State) {
 		}
 	}
 	if rep := p.RepetitionPenalty; rep != 1 && rep != 0 {
-		for w, bits := range st.Seen {
-			for bits != 0 {
-				b := trailingZeros(bits)
-				bits &= bits - 1
+		for w, seen := range st.Seen {
+			for seen != 0 {
+				b := bits.TrailingZeros64(seen)
+				seen &= seen - 1
 				i := w*64 + b
 				if i >= len(lg) {
 					continue
@@ -94,15 +95,6 @@ func Penalize(lg []float32, p *Params, st *State) {
 			}
 		}
 	}
-}
-
-func trailingZeros(x uint64) int {
-	n := 0
-	for x&1 == 0 {
-		x >>= 1
-		n++
-	}
-	return n
 }
 
 // Argmax returns the first maximum, as torch.argmax does.
