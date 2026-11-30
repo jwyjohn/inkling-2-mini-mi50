@@ -21,6 +21,7 @@ class SessionPrefix:
         self.prompt_written_end = 0
         self.parent_end = self.parent_written_end = 0
         self.parent_min_suffix = 0
+        self.aborted_prompt_end = None
 
     def can_rewind_parent(self, start):
         return (not self.parent_min_suffix
@@ -75,7 +76,8 @@ class SessionPrefix:
         written_end, prompt_written_end = self.written_end, self.prompt_written_end
         parent, parent_written, min_suffix = self.parent_end, self.parent_written_end, self.parent_min_suffix
         self.clear()
-        if (request.status.name not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED")
+        status = request.status.name
+        if (status not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED", "FINISHED_ABORTED")
                 or request.resumable or request.prompt_embeds is not None
                 or request.has_encoder_inputs or request.lora_request is not None):
             return
@@ -83,6 +85,18 @@ class SessionPrefix:
         end = min(request.num_computed_tokens, request.num_tokens - 1)
         if end < request.num_prompt_tokens:
             return
+        if status == "FINISHED_ABORTED":
+            # The final prefill output confirms that the worker saved the prompt.
+            # A preempted request can carry output IDs from an earlier admission.
+            if request.num_preemptions:
+                return
+            # A verification already in flight may overwrite rolling state beyond
+            # the last acknowledged token. Without enough rewind use the snapshot.
+            if not self.rewind or written_end - end > self.rewind:
+                end = request.num_prompt_tokens
+            # Draft projections beyond this boundary depend on how far the
+            # proposer ran before cancellation. Rebuild them from target features.
+            self.aborted_prompt_end = request.num_prompt_tokens
         self.tokens = request.all_token_ids[:end]
         self.salt = request.cache_salt
         self.prompt_end = request.num_prompt_tokens
@@ -333,7 +347,8 @@ class PromptCheckpoint:
         hidden._inkling_block_logits = scores
         return hidden
 
-    def begin(self, start, prompt_length=None, last_token_id=None, *, rewind_parent=False):
+    def begin(self, start, prompt_length=None, last_token_id=None, *, rewind_parent=False,
+              draft_prefix_limit=None):
         self.features_ready_at = 0
         if start and not self.length:
             raise RuntimeError("Prefix hit without a resident prompt checkpoint")
@@ -396,4 +411,6 @@ class PromptCheckpoint:
             self.draft_history.cursor = 0
         self.reused_prefix = self.length if replay_last else start
         self.pending_draft_prefix = self.reused_prefix
+        if draft_prefix_limit is not None:
+            self.pending_draft_prefix = min(self.pending_draft_prefix, draft_prefix_limit)
         return replay_last

@@ -26,6 +26,37 @@ def request(ids, salt="chat"):
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_abort_only_retains_confirmed_and_restorable_positions(self):
+        ids = list(range(40))
+        req = request(ids[:32])
+        req.status = SimpleNamespace(name="FINISHED_ABORTED")
+        req.all_token_ids = ids
+        for rewind, outputs, scheduled, preemptions, retained in (
+            (8, 0, 32, 0, 0),    # final prefill scheduled, no output received
+            (8, 8, 46, 0, 39),   # seven committed output positions, one pending block
+            (8, 8, 48, 0, 32),   # live frontier too far ahead of acknowledged KV
+            (0, 8, 40, 0, 32),   # target-only convolution state has no rewind
+            (8, 8, 40, 1, 0),    # outputs may predate the latest admission
+        ):
+            with self.subTest(rewind=rewind, outputs=outputs, scheduled=scheduled,
+                              preemptions=preemptions):
+                session = SessionPrefix(rewind)
+                session.admit(req)
+                req.num_preemptions = preemptions
+                req.num_computed_tokens = scheduled
+                req.num_tokens = req.num_prompt_tokens + outputs
+                session.record_write(scheduled)
+                session.finish(req)
+                self.assertEqual(session.tokens, ids[:retained])
+                self.assertEqual(session.match(request(ids + [99])), retained)
+                self.assertEqual(session.match(request(ids + [99], salt="different")), 0)
+                self.assertEqual(session.aborted_prompt_end, 32 if retained else None)
+
+        p = checkpoint()
+        p.save(32, torch.ones(1, 1), 31)
+        p.begin(39, 42, 99, draft_prefix_limit=32)
+        self.assertEqual((p.reused_prefix, p.pending_draft_prefix), (39, 32))
+
     def test_edit_restores_parent_bank_and_its_write_frontier(self):
         s = SessionPrefix(8)
         s.salt, s.tokens = "chat", list(range(43))

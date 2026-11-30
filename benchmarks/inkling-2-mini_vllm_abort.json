@@ -1,0 +1,126 @@
+{
+  "previous_commit": "97b715ef294c0ac67a393cc0f5dca8b8ce89760b",
+  "previous_image": "sha256:a786cd7d270dd932d31d3e25f6d30b20ac5783d52f10346568aecfabe8d0e92a",
+  "image": "sha256:73a3ab76e10b55533581a233a02c251661ad940e13b266d223dd4638ec59201d",
+  "archive_sha256": "8bf4b287edc12a7951aa0cf493590b4c81cbb8485cec9d306dd9a3ff67faa8ae",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MI50, single-stream vLLM DFlash2, W8A8 target, FP16 draft, weights mounted read-only. Each build received a cold 8192-token MATH-500 #133 parent at temperature zero. On receipt of the ninth output token the client explicitly cancelled the request using the vLLM abort endpoint enabled for the check. The SSE terminal finish reason confirmed cancellation. The next completion used the original prompt, the first eight assistant tokens, a turn terminator and a follow-up asking for the smallest angle. It requested three raw logprobs at temperature zero with a 384-token output cap. One observation per request.",
+  "control_method": "On the previous release a separate salt and a nine-token output cap ended the parent at the same prefix. The follow-up reused the same 8200 target positions and recomputed the same 27 rows as the new build. Both returned exactly the same full API choice including token IDs, finish reason and raw logprobs.",
+  "metric_notes": "Decode throughput excludes the first output token. Prefill throughput counts only uncached input tokens. The SSE abort was observed directly; the server success counter delta sampled immediately after the terminal event is included separately.",
+  "aborted_previous": {
+    "parent": {
+      "received_when_abort_sent": 9,
+      "stream_terminal": [
+        "abort"
+      ],
+      "server_reported_aborts": 0,
+      "received_ids": [
+        200001,
+        200008,
+        1003,
+        150261,
+        150893,
+        152151,
+        13,
+        170289,
+        152134
+      ]
+    },
+    "followup": {
+      "prompt": 8227,
+      "cached": 0,
+      "generated": 331,
+      "wall_s": 8.644858,
+      "output_ids_sha256": "0caf218b798415beb83c70e820e993b69bb46ce0b167148c6d64d7af3af5d919",
+      "finish": "stop",
+      "answer": "\\boxed{60^\\circ}",
+      "prefill_s": 4.627188,
+      "prefill_tps": 1777.97,
+      "decode_s": 4.003158,
+      "decode_tps": 82.43,
+      "rounds": 79,
+      "proposed": 391,
+      "accepted": 245,
+      "top_logprobs_sha256": "6a0bc0131d38e3558f764ff593b10e9c36fbf7dc8ce85ea21e41af259a1d5dc1"
+    }
+  },
+  "length_capped_control": {
+    "parent": {
+      "length_limited_ids": [
+        200001,
+        200008,
+        1003,
+        150261,
+        150893,
+        152151,
+        13,
+        170289,
+        152134
+      ]
+    },
+    "followup": {
+      "prompt": 8227,
+      "cached": 8200,
+      "generated": 275,
+      "wall_s": 2.577305,
+      "output_ids_sha256": "2236483fcfc6e0b19cedc0cdec2f79156a38dcf08c1092cee99d8df8f85507cf",
+      "finish": "stop",
+      "answer": "\\boxed{60^\\circ}",
+      "prefill_s": 0.136143,
+      "prefill_tps": 198.32,
+      "decode_s": 2.425199,
+      "decode_tps": 112.98,
+      "rounds": 66,
+      "proposed": 332,
+      "accepted": 207,
+      "top_logprobs_sha256": "a27ed8cc7158b33e8205bb194c5baa397e74fe206f49345ae09b2aae5907ff61"
+    }
+  },
+  "aborted_current": {
+    "parent": {
+      "received_when_abort_sent": 9,
+      "stream_terminal": [
+        "abort"
+      ],
+      "server_reported_aborts": 0,
+      "received_ids": [
+        200001,
+        200008,
+        1003,
+        150261,
+        150893,
+        152151,
+        13,
+        170289,
+        152134
+      ]
+    },
+    "followup": {
+      "prompt": 8227,
+      "cached": 8200,
+      "generated": 275,
+      "wall_s": 4.317543,
+      "output_ids_sha256": "2236483fcfc6e0b19cedc0cdec2f79156a38dcf08c1092cee99d8df8f85507cf",
+      "finish": "stop",
+      "answer": "\\boxed{60^\\circ}",
+      "prefill_s": 0.900512,
+      "prefill_tps": 29.98,
+      "decode_s": 3.403827,
+      "decode_tps": 80.5,
+      "rounds": 66,
+      "proposed": 332,
+      "accepted": 207,
+      "top_logprobs_sha256": "a27ed8cc7158b33e8205bb194c5baa397e74fe206f49345ae09b2aae5907ff61"
+    }
+  },
+  "initial_trial": {
+    "matched_output_prefix": 140,
+    "matched_top_logprobs_prefix": 138,
+    "generated_tokens": 300,
+    "note": "Retaining generated draft projections as well as verified target KV returned the correct 60-degree answer but diverged from the length-capped control. The released path caps draft reuse at the cancelled parent prompt."
+  },
+  "cancellation_scope": "A preliminary run closed the HTTP stream directly. Server metrics recorded an ordinary 152-token stop. The paired cancellation measurements therefore use an explicit vLLM abort and require the SSE stream to end with finish_reason=abort."
+}
