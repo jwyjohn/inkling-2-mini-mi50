@@ -25,6 +25,7 @@ type policy struct {
 	shortPromptGreedy, shortened bool
 	bins                         map[edgeKey]evidence
 	previous                     []edgeKey
+	previousPath                 []int32
 	bonus                        *edgeKey
 	bonusID                      int32
 	fresh                        bool
@@ -61,7 +62,8 @@ func (p *policy) observe(accepted int, bonus int32) {
 		p.bins[k] = v
 	}
 	for i, k := range p.previous[:min(accepted+1, len(p.previous))] {
-		record(k, i < accepted)
+		// A cropped replay can emit the next logical proposal as its bonus.
+		record(k, i < accepted || p.previousPath[i] == bonus)
 	}
 	if accepted == len(p.previous) && p.bonus != nil {
 		record(*p.bonus, p.bonusID == bonus)
@@ -122,7 +124,8 @@ func (p *policy) choose(path []int32, conf []float64, suffix bool, off int, fres
 		n = p.greedyDepth(anchor, e.survival[:len(path)])
 		p.shortened = n < len(path)
 	}
-	p.previous, p.fresh, p.bonus = e.keys[:n], fresh, nil
+	p.previous, p.previousPath = e.keys[:n], path[:n]
+	p.fresh, p.bonus = fresh, nil
 	if n < len(path) {
 		p.bonus = &e.keys[n]
 		p.bonusID = path[n]

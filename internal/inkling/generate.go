@@ -13,7 +13,7 @@ import (
 type promptBoundary struct {
 	length, written int
 	winner          int32
-	history         []draftStep
+	history         draftHistory
 }
 
 type session struct {
@@ -22,7 +22,7 @@ type session struct {
 	tokens                         []int32
 	salt                           string
 	prompt, written, promptWritten int
-	history                        []draftStep
+	history                        draftHistory
 	winner                         int32
 }
 
@@ -62,7 +62,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 	}
 	parent := old.parent
-	var steps []draftStep
+	var history draftHistory
 	hit, inherited := 0, 0
 	winner := old.winner
 	replay := common == n && n == old.prompt
@@ -70,11 +70,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	limit := min(common, n-1)
 	switch {
 	case replay:
-		steps = old.history
+		history = old.history
 		hit, inherited = n, old.promptWritten
 		e.snapshot(n, e.currentSnapshot, true)
 	case parentReplay:
-		steps = parent.history
+		history = parent.history
 		hit, inherited = n, parent.written
 		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
 		e.snapshot(n, e.currentSnapshot, true)
@@ -180,6 +180,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	promptWritten := max(n, inherited)
 	written := promptWritten
 
+	trackRejection := req.MaxTokens > 2 && len(req.Params.AllowedTokens) == 0 && history.bind(req)
+	steps := history.steps
 	stops := stopKey(req)
 	var memo *draftStep
 	prevAnchor := n - 1
@@ -237,7 +239,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			if round > 0 {
 				// A bonus that contradicts the omitted edge is a target
 				// correction, even when the shorter block fully matched.
-				if depth.shortened && depth.bonusID != tokens[anchor] {
+				if depth.shortened && acceptedLast == len(depth.previous) && depth.bonusID != tokens[anchor] {
 					prevAccepted = false
 				}
 				depth.observe(acceptedLast, tokens[anchor])
@@ -306,7 +308,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 				}
 			}
 			proposed = depth.choose(path, confidence, suffix, off, fresh, anchor)
-			if memo != nil && directGreedy {
+			if memo != nil && trackRejection {
 				proposed = memo.trim(proposed)
 			}
 			acceptedLast = 0
@@ -349,10 +351,13 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 					acceptedLast++
 				} else {
 					prevAccepted = false
-					if memo != nil && directGreedy {
-						memo.rejected = i
-					}
 				}
+			} else if trackRejection && memo != nil && i < len(memo.proposal) {
+				// The bonus is the target draw for the first omitted edge.
+				prevAccepted = step.Token == memo.proposal[i]
+			}
+			if !prevAccepted && trackRejection && memo != nil {
+				memo.rejected = i
 			}
 			more = deliver(step)
 			if !more || !prevAccepted {
@@ -364,45 +369,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		return nil, err
 	}
 	res.DecodeTime = time.Since(decodeStart)
-	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, draft: draft, history: steps}
+	history.steps = steps
+	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, draft: draft, history: history}
 	return res, nil
-}
-
-// A lattice belongs to one exact verified history. Keep at most one draft window
-// and discard its suffix when either the sampled tokens or request limits change.
-type draftStep struct {
-	anchor, limit, rejected  int
-	sampled, stops, proposal []int32
-	lattice                  *table
-}
-
-func stopKey(r *model.Request) []int32 {
-	if r.IgnoreEOS {
-		return nil
-	}
-	ids := make([]int32, 0, len(r.StopTokens))
-	for id := range r.StopTokens {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
-}
-func (d *draftStep) matches(anchor int, sampled []int32, limit int, stops []int32) bool {
-	return d.anchor == anchor && d.limit == limit && slices.Equal(d.sampled, sampled) && slices.Equal(d.stops, stops)
-}
-func (d *draftStep) trim(path []int32) []int32 {
-	keep := len(path)
-	if d.rejected >= 0 && slices.Equal(d.proposal, path) {
-		minimum := 1
-		if keep >= 4 {
-			minimum = 4
-		}
-		keep = max(minimum, d.rejected+1)
-		if (d.anchor+keep)/64 != (d.anchor+len(path))/64 {
-			keep = len(path)
-		}
-	}
-	d.rejected = -1
-	d.proposal = slices.Clone(path)
-	return path[:keep]
 }

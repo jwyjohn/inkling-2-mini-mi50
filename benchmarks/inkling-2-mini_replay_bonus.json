@@ -1,0 +1,66 @@
+{
+  "previous_commit": "70707c9219dfc9cacbc2f046b0ede740a1a70f31",
+  "previous_image": "sha256:ec39d4cdbf46092cecfa842446922e0ae9dc29c18d269663dee651b6f7404cd2",
+  "image": "sha256:1bcb153312b84046bb8921fdf11f2ee57fc9833c6c9cd61f02127339136d3ee4",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One 32,768-token MATH-500 #133 prompt on one MI50 KFD queue, W8A8 target and FP16 DFlash2. Cold request with temperature 1, top-p 0.9, seed 20261127, maximum 512 tokens. Same-session retries request top-three raw target logprobs. Each build ran one cold request and one replay. The candidate replayed once more to check rejection state after the target returned a correction as a bonus. Rates count uncached prompt positions and generated tokens after the first.",
+  "requests": {
+    "cold": {
+      "prompt_tokens": 32768,
+      "cached_tokens": 0,
+      "prefill_tps": 2015.83,
+      "decode_tps": 100.1,
+      "output_tokens": 143,
+      "rounds": 30,
+      "proposed": 175,
+      "accepted": 110,
+      "cached_lattices": 0,
+      "built_lattices": 31,
+      "output_ids_sha256": "f68a48235a9bf919d578961562a341ed2f1cf77099360c9d6ab6d1a39d288a41",
+      "answer": "\\boxed{120^\\circ}",
+      "previous_prefill_tps": 2025.73,
+      "previous_decode_tps": 100.39,
+      "previous_proposed": 175
+    },
+    "replay": {
+      "prompt_tokens": 32768,
+      "cached_tokens": 32768,
+      "prefill_tps": 0.0,
+      "decode_tps": 104.12,
+      "output_tokens": 143,
+      "rounds": 30,
+      "proposed": 129,
+      "accepted": 110,
+      "cached_lattices": 31,
+      "built_lattices": 0,
+      "output_ids_sha256": "f68a48235a9bf919d578961562a341ed2f1cf77099360c9d6ab6d1a39d288a41",
+      "answer": "\\boxed{120^\\circ}",
+      "previous_prefill_tps": 0.0,
+      "previous_decode_tps": 95.95,
+      "previous_proposed": 175,
+      "identical_logprob_positions": 143,
+      "logprobs_sha256": "1771f7399978784bcf001dd1d681661b8fad980b08cd595c2ffb2b5f2467be06"
+    },
+    "repeat": {
+      "prompt_tokens": 32768,
+      "cached_tokens": 32768,
+      "prefill_tps": 0.0,
+      "decode_tps": 104.19,
+      "output_tokens": 143,
+      "rounds": 30,
+      "proposed": 129,
+      "accepted": 110,
+      "cached_lattices": 31,
+      "built_lattices": 0,
+      "output_ids_sha256": "f68a48235a9bf919d578961562a341ed2f1cf77099360c9d6ab6d1a39d288a41",
+      "answer": "\\boxed{120^\\circ}",
+      "identical_logprob_positions": 143,
+      "logprobs_sha256": "1771f7399978784bcf001dd1d681661b8fad980b08cd595c2ffb2b5f2467be06"
+    }
+  },
+  "prompt_ids_sha256": "8e452ad231da01e5270da8f7f6189527ccf6471a2d6ebc8420fb43fb8fa6b887",
+  "archive_sha256": "e36b944dbc0c8e8cd1a734bff7b2e3ebb3a361f3a7696b3a1f01ca3a5a9eacec"
+}
