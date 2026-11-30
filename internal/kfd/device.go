@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -32,6 +33,8 @@ type Device struct {
 	Props     map[string]uint64
 	Apertures processDeviceApertures
 	hdp       *uint32
+	eventMu   sync.Mutex
+	eventPage *Buffer
 }
 
 func readProps(path string) (map[string]uint64, error) {
@@ -186,8 +189,9 @@ func (d *Device) FreeVRAM() (uint64, error) {
 
 // Buffer is memory mapped at the same virtual address for the CPU and the GPU.
 type Buffer struct {
-	VA   uint64
-	Size uint64
+	VA     uint64
+	Size   uint64
+	handle uint64
 }
 
 // Bytes views the buffer from the CPU. Only GTT and VRAMCode buffers have a CPU mapping.
@@ -248,7 +252,7 @@ func (d *Device) alloc(size uint64, kind Kind, align uint64) (*Buffer, error) {
 	if err := ioctl(d.kfd, iocMapMemory, unsafe.Pointer(&ma)); err != nil {
 		return nil, fmt.Errorf("KFD map %d MiB: %w", size>>20, err)
 	}
-	return &Buffer{VA: va, Size: size}, nil
+	return &Buffer{VA: va, Size: size, handle: args.Handle}, nil
 }
 
 // Alloc rounds size up to pages. VRAM of 2 MiB or more is 2 MiB aligned, so the

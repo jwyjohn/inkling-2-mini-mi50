@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,7 +48,7 @@ type Engine struct {
 	kernels                                             map[string]*kfd.Kernel
 	slots                                               map[string]uint64
 	buffers                                             []*kfd.Buffer
-	signal                                              *kfd.Signal
+	signal, prefillSignal                               *kfd.Signal
 	metadata, deviceMetadata, out, stage, edges, winner *kfd.Buffer
 	bank                                                int
 	scores                                              bool
@@ -228,6 +229,13 @@ func Open(dir string) (*Engine, error) {
 	if err = e.wait(); err != nil {
 		return nil, err
 	}
+	// Use interruptible waits for bulk prompts. Short speculative rounds
+	// keep the latency of the polling signal on the token delivery path.
+	e.prefillSignal, err = e.q.EventSignal()
+	if err != nil {
+		log.Printf("KFD prefill completion event unavailable, using polling: %v", err)
+		e.prefillSignal = e.signal
+	}
 	ok = true
 	return e, nil
 }
@@ -235,11 +243,15 @@ func Open(dir string) (*Engine, error) {
 func (e *Engine) Close() error { return e.q.Destroy() }
 func (e *Engine) Context() int { return e.p.Context }
 func (e *Engine) wait() error {
-	e.signal.Reset()
-	e.q.SubmitBarrier(e.signal, kfd.ScopeAgent)
+	return e.waitOn(e.signal)
+}
+
+func (e *Engine) waitOn(s *kfd.Signal) error {
+	s.Reset()
+	e.q.SubmitBarrier(s, kfd.ScopeAgent)
 	// The release verifier takes 22–55 ms across its supported contexts.
 	// Sleeping after 20 ms can delay every verified block by a scheduler tick.
-	return e.q.WaitWithSpin(e.signal, 2*time.Minute, 60*time.Millisecond)
+	return e.q.WaitWithSpin(s, 2*time.Minute, 60*time.Millisecond)
 }
 func (e *Engine) dispatch(name string, x, y, block int, args unsafe.Pointer, size uintptr) {
 	e.q.Submit(&kfd.Dispatch{Kernel: e.kernels[name], Grid: [3]uint32{uint32(x * block), uint32(y), 1}, Block: [3]uint16{uint16(block), 1, 1}, Args: args, ArgSize: size, Acquire: kfd.ScopeAgent, Release: kfd.ScopeAgent})
@@ -303,14 +315,18 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 		a.Barrier = e.slots["barrier"]
 	}
 	e.dispatch(name, groups, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
+	signal := e.signal
+	if prog == "main" && n >= 32 {
+		signal = e.prefillSignal
+	}
 	if history || prog == "block_verify" {
-		return 0, e.wait()
+		return 0, e.waitOn(signal)
 	}
 	if fusedHead {
 		if e.scores {
 			e.copy(a.Output+hidden*4, e.stage.VA, vocab*4)
 		}
-		if err := e.wait(); err != nil {
+		if err := e.waitOn(signal); err != nil {
 			return 0, err
 		}
 		return *(*int32)(e.winner.Ptr()), nil

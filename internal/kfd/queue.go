@@ -76,6 +76,7 @@ type Queue struct {
 	kernOff  uint64
 	signals  *Buffer
 	sigNext  int
+	event    *completionEvent
 }
 
 // Signal is a user-mode completion signal polled from host memory.
@@ -207,7 +208,13 @@ func (d *Device) NewQueueWithScratch(privateBytes uint32) (*Queue, error) {
 // Destroy stops the queue. Exiting the process has the same effect.
 func (q *Queue) Destroy() error {
 	a := destroyQueueArgs{QueueID: q.id}
-	return ioctl(q.dev.kfd, iocDestroyQueue, unsafe.Pointer(&a))
+	if err := ioctl(q.dev.kfd, iocDestroyQueue, unsafe.Pointer(&a)); err != nil {
+		return err
+	}
+	if q.event != nil {
+		return q.event.destroy(q.dev.kfd)
+	}
+	return nil
 }
 
 // NewSignal returns a signal from the queue's pool, reset to value 1.
@@ -331,6 +338,9 @@ func (q *Queue) Wait(s *Signal, timeout time.Duration) error {
 // WaitWithSpin keeps the worker polling for the known duration of its short
 // GPU steps. Longer prefills still yield the CPU once that interval expires.
 func (q *Queue) WaitWithSpin(s *Signal, timeout, spinFor time.Duration) error {
+	if q.event != nil && s == q.event.signal {
+		return q.event.wait(q.dev.kfd, timeout)
+	}
 	start := time.Now()
 	for {
 		for i := 0; i < 1024; i++ {
