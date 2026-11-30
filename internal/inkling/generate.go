@@ -66,7 +66,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	res := &model.Result{PromptTokens: n}
 	old := e.cache
-	e.ResetCache() // A cancelled or failed generation may overwrite the physical rings.
 	start := time.Now()
 	common := 0
 	if old.salt == req.Salt {
@@ -80,18 +79,19 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	winner := old.winner
 	replay := common == n && n == old.prompt
 	parentHit := parent.canResume(common, n)
-	parentReplay := parentHit && n == parent.length
+	parentReplay := !replay && parentHit && n == parent.length
+	readOnly := req.MaxTokens == 1 && (replay || parentReplay)
+	if !readOnly {
+		e.ResetCache() // A failed generation may overwrite the physical rings.
+	}
 	limit := min(common, n-1)
 	switch {
 	case replay:
 		history = old.history
 		hit, inherited = n, old.promptWritten
-		e.snapshot(n, e.currentSnapshot, true)
 	case parentReplay:
 		history = parent.history
 		hit, inherited = n, parent.written
-		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
-		e.snapshot(n, e.currentSnapshot, true)
 		winner = parent.winner
 		parent = promptBoundary{}
 		replay = true
@@ -119,7 +119,9 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		parent = promptBoundary{}
 	}
 	res.CachedTokens = hit
-	tokens := slices.Clone(req.Prompt)
+	// Borrow the prompt until a second output needs its predecessor. The
+	// capped capacity prevents append from writing into the caller's slice.
+	tokens := req.Prompt[:n:n]
 	sampler := newTargetSampler(req)
 	directGreedy := sampler.deviceGreedy(0)
 	e.scores = !directGreedy || req.Logprobs >= 0
@@ -177,11 +179,22 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			at = end
 		}
 		e.snapshot(n, e.currentSnapshot, false)
-	}
-	if e.scores && replay {
-		e.copy(e.currentSnapshot.output+hidden*4, e.stage.VA, vocab*4)
-		if err := e.wait(); err != nil {
-			return nil, err
+	} else {
+		bank := e.currentSnapshot
+		if parentReplay {
+			bank = e.parentSnapshot
+		}
+		if !readOnly {
+			if parentReplay {
+				e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
+			}
+			e.snapshot(n, bank, true)
+		}
+		if e.scores {
+			e.copy(bank.output+hidden*4, e.stage.VA, vocab*4)
+			if err := e.wait(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	step := resultStep(winner, 0)
@@ -189,7 +202,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	decodeStart := time.Now()
 	deliver := func(x model.Step) bool {
 		res.Output++
-		tokens = append(tokens, x.Token)
 		if !emit(x) {
 			return false
 		}
@@ -198,7 +210,18 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			res.StopToken = x.Token
 			return false
 		}
-		return res.Output < req.MaxTokens
+		if res.Output == req.MaxTokens {
+			return false
+		}
+		tokens = append(tokens, x.Token)
+		return true
+	}
+	more := deliver(step)
+	if readOnly {
+		// Sampling saved logits writes no target or draft KV. Leave the
+		// live continuation, both checkpoints and their histories intact.
+		res.DecodeTime = time.Since(decodeStart)
+		return res, nil
 	}
 	promptWritten := max(n, inherited)
 	written := promptWritten
@@ -251,7 +274,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	round := 0
 	latticeStart, available := -8, 0
 	prevAccepted := false
-	for more := deliver(step); more; {
+	for more {
 		anchor := len(tokens) - 1
 		limit := min(7, req.MaxTokens-res.Output-1)
 		var proposed []int32
@@ -404,6 +427,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	res.DecodeTime = time.Since(decodeStart)
 	history.steps = steps
-	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, draft: draft, history: history}
+	e.cache = session{parent: parent, tokens: slices.Clone(tokens), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, draft: draft, history: history}
 	return res, nil
 }
