@@ -6,11 +6,13 @@
 | --- | --- |
 | Model ID | `thinkingmachines/Inkling-2-Mini` |
 | Release branch | `inkling-2-mini` |
-| Release tag | `inkling-go-mi50-20261130` |
+| Release tag | `inkling-go-tools-mi50-20261130` |
+| Go executable commit | `308f326b745c6ccfb117b8337a18369a38ee8a21` |
 | Installation directory | `/home/jwyjohn/llama-dev/inkling-2-mini` |
 | Docker image | `local/inkling-2-mini:go-mi50` |
 | Container | `inkling-2-mini-go` |
 | Host socket | `0.0.0.0:16001` |
+| LAN client URL on this host | `http://192.168.1.175:16001/v1` |
 | Container socket | `0.0.0.0:8000` |
 | Hardware | One AMD Instinct MI50, 32 GiB, gfx906 |
 
@@ -29,6 +31,39 @@ This limit includes the prompt and the output.
 Use `/v1/chat/completions` for text conversations.
 Use `/v1/completions` for plain text prompts.
 
+## Function calls
+
+The client declares functions in the `tools` array of a chat request.
+The Go service returns the function name and arguments.
+The client executes the function.
+
+1. Set `tool_choice` for the request.
+
+   | Value | Effect |
+   | --- | --- |
+   | `auto` | The model can answer with text or select a function. |
+   | `none` | The service disables function calls for this turn. |
+   | `required` | The model must select a declared function. |
+   | `{"type":"function","function":{"name":"lookup"}}` | The model must call the declared function `lookup`. |
+
+2. Read `choices[0].message.tool_calls` when the finish reason is `tool_calls`.
+
+   For streaming, read `choices[0].delta.tool_calls`.
+   Each array entry has an `index`.
+   The service sends a call after the model completes its JSON arguments.
+
+3. Read the function name and the JSON string in `function.arguments`.
+4. Run the function in the client.
+5. Append the full assistant message to the conversation.
+6. Append a message with role `tool` for each result.
+
+   Put the call ID in `tool_call_id`.
+   Put the result in `content`.
+
+7. Send the full conversation for the next turn.
+
+Set `parallel_tool_calls` to `false` to receive at most one call per response.
+
 ## Use the conversation cache
 
 1. Send the full message history with each request.
@@ -39,11 +74,11 @@ Use `/v1/completions` for plain text prompts.
 A positive value shows how many prompt tokens the service reused.
 A restart clears the cache.
 An intervening conversation can replace the saved prefix.
-The service does not store a separate transcript for each client.
+The client keeps the conversation history.
 
 ## Performance record
 
-The previous Go release processed an 8,192-token cold prompt at 2,248.50 input tokens/s and 118.55 output tokens/s.
+An earlier Go build processed an 8,192-token cold prompt at 2,248.50 input tokens/s and 118.55 output tokens/s.
 That request produced 152 tokens on one MI50.
 The input rate counts new prompt tokens.
 The decode rate excludes the first output token.
@@ -52,19 +87,18 @@ These figures come from the archived Go run. [Measurement record](https://github
 
 ## Archive
 
-The local archive directory is `/home/jwyjohn/llama-dev/archives/2026-11-30-inkling-go`.
+The release archive is `/home/jwyjohn/llama-dev/archives/2026-11-30-inkling-go-tools`.
 
 | Archive item | Contents |
 | --- | --- |
-| `release/inkling-2-mini.bundle` | Git history and release tags |
-| `release/inkling-2-mini-go.tar` | Docker image for this release |
+| `inkling-2-mini.bundle` | Git history, release branch, and release tag |
+| `inkling-2-mini-go.tar` | Go service image for Docker |
 | `inkling-go-model.tar.zst` | Target model, draft model, tokenizer, and execution plan |
-| `release/MODEL-SHA256SUMS` | SHA-256 values for the six files in the model directory |
-| `lfm3-workspace.tar.zst` | Previous LFM3 workspace and linked Git worktrees |
-| `inkling-legacy.tar.zst` | Previous Inkling workspace and earlier weight formats |
-| `lfm3-docker.tar.zst` | Previous LFM3 images and container file systems |
-| `experiments.tar.zst` | Temporary files from previous experiments |
-| `release/inkling-2-mini-vllm.tar` | Archived vLLM image |
+| `MODEL-SHA256SUMS` | SHA-256 values for the six installed model files |
+| `MODEL-ARCHIVE.sha256` | SHA-256 value for the compressed model archive |
+| `SHA256SUMS` | SHA-256 values for the release files and identification records |
+| `GIT-COMMIT`, `ENGINE-COMMIT`, `IMAGE-ID` | Release revision, executable revision, and Docker image ID |
+| `deployment-check.json` | HTTP checks and the two-turn function call result |
 
-The tag `inkling-pre-go-archive-20261130` identifies the source before cleanup.
-Use the release image and model archive together. [Deployment and recovery](INKLING-DEPLOYMENT.md)
+The previous release is in the adjacent directory `2026-11-30-inkling-go`.
+The two releases use the same model files. [Deployment and recovery](INKLING-DEPLOYMENT.md)

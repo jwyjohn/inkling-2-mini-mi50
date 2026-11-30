@@ -4,48 +4,57 @@
 
 Use a Linux host with a 32 GiB AMD Instinct MI50 and the AMDGPU driver.
 Install Docker Engine and Docker Compose.
+The recovery commands use Bash, Git, GNU tar, zstd, and sha256sum.
+The API checks use curl and jq.
 The host needs read access to the release archive.
 The container needs read access to the model files and write access to the GPU devices.
 The HTTP service accepts requests on all IPv4 interfaces without authentication.
 
 ## Install from the local archive
 
-Use this procedure on a host with an empty installation directory.
+Use this procedure on a host where the installation directory does not exist.
+Keep at least 20 GiB of disk space free after you extract the weights.
 Use one Bash shell for all commands.
 
 1. Set the installation and archive paths.
 
    ```bash
    base=/home/jwyjohn/llama-dev
-   archive="$base/archives/2026-11-30-inkling-go"
+   archive="$base/archives/2026-11-30-inkling-go-tools"
    app="$base/inkling-2-mini"
    ```
 
 2. Verify the release files and the model archive.
 
    ```bash
-   (cd "$archive/release" && sha256sum -c RELEASE-SHA256SUMS)
+   (cd "$archive" && sha256sum -c SHA256SUMS)
    (cd "$archive" && sha256sum -c MODEL-ARCHIVE.sha256)
    ```
 
 3. Restore the release source.
 
    ```bash
-   git clone --branch inkling-2-mini "$archive/release/inkling-2-mini.bundle" "$app"
-   git -C "$app" checkout --detach inkling-go-mi50-20261130
+   git clone --branch inkling-2-mini "$archive/inkling-2-mini.bundle" "$app"
+   git -C "$app" checkout --detach inkling-go-tools-mi50-20261130
    ```
 
 4. Restore the model files.
 
    ```bash
    tar --zstd -xf "$archive/inkling-go-model.tar.zst" -C "$base"
-   (cd "$app/models/kfd-channel" && sha256sum -c "$archive/release/MODEL-SHA256SUMS")
+   (cd "$app/models/kfd-channel" && sha256sum -c "$archive/MODEL-SHA256SUMS")
    ```
 
 5. Load the release image.
 
    ```bash
-   docker image load -i "$archive/release/inkling-2-mini-go.tar"
+   docker image load -i "$archive/inkling-2-mini-go.tar"
+   ```
+
+6. Compare the loaded image ID with the release record.
+
+   ```bash
+   test "$(docker image inspect local/inkling-2-mini:go-mi50 --format '{{.Id}}')" = "$(cat "$archive/IMAGE-ID")"
    ```
 
 ## Start the service
@@ -89,16 +98,62 @@ Use one Bash shell for all commands.
    curl -fsS http://127.0.0.1:16001/v1/models
    ```
 
-7. Send one chat request.
+   The expected ID is `thinkingmachines/Inkling-2-Mini`.
+   A LAN client can use `http://192.168.1.175:16001/v1` on this installation.
+
+## Check a function call
+
+This check uses a sample order. The client supplies its delivery status.
+Use the same Bash shell for both turns.
+
+1. Set the request body.
 
    ```bash
-   curl -fsS http://127.0.0.1:16001/v1/chat/completions \
-     -H 'Content-Type: application/json' \
-     -d '{"model":"thinkingmachines/Inkling-2-Mini","messages":[{"role":"user","content":"What is 13 + 29? Answer with the number only."}],"temperature":0,"reasoning_effort":"none","max_tokens":128}'
+   url=http://127.0.0.1:16001/v1/chat/completions
+   request='
+   {
+     "model": "thinkingmachines/Inkling-2-Mini",
+     "messages": [{"role":"user","content":"Use get_order_status for order ZX42. Give the status and confirmation code."}],
+     "tools": [{"type":"function","function":{
+       "name":"get_order_status","description":"Return the delivery status and confirmation code for an order.",
+       "parameters":{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}
+     }}],
+     "tool_choice":"auto","temperature":0,"reasoning_effort":"none","max_tokens":192
+   }'
    ```
 
-   Check `choices[0].message.content` for the answer `42`.
-   Use the host address in place of `127.0.0.1` on a remote client.
+2. Send the request.
+
+   ```bash
+   first=$(curl -fsS "$url" -H 'Content-Type: application/json' --data-binary "$request")
+   ```
+
+3. Check the function name and its argument.
+
+   ```bash
+   jq -e '.choices[0] | .finish_reason == "tool_calls" and
+     (.message.tool_calls[0].function | .name == "get_order_status" and
+     (.arguments | fromjson | .order_id == "ZX42"))' <<<"$first"
+   ```
+
+4. Add the assistant message and the sample result to the request.
+
+   ```bash
+   follow=$(jq --argjson response "$first" '
+     $response.choices[0].message as $m |
+     .messages += [$m, {role:"tool",tool_call_id:$m.tool_calls[0].id,
+                        content:"Delivered. Confirmation code: PINE-847."}]' <<<"$request")
+   ```
+
+5. Send the second request.
+
+   ```bash
+   second=$(curl -fsS "$url" -H 'Content-Type: application/json' --data-binary "$follow")
+   jq '.choices[0].message.content, .usage.prompt_tokens_details.cached_tokens' <<<"$second"
+   ```
+
+   The answer contains `PINE-847`.
+   A positive cache count shows that the service reused prompt tokens.
 
 ## Service controls
 
