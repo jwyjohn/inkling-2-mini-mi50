@@ -193,7 +193,7 @@ def discard_prompt_sample(hidden, metadata, sampler):
                          logprobs_tensors=None)
 
 
-def _gather_greedy_logprobs(scores, sampled, count):
+def gather_block_logprobs(scores, sampled, count):
     import torch
     from vllm.v1.outputs import LogprobsTensors
 
@@ -235,8 +235,26 @@ def sample_decode_greedy(logits, metadata, spec, sampler):
         sampled = logits.argmax(dim=-1, keepdim=True).int()
     logprobs = None
     if count is not None:
-        logprobs = _gather_greedy_logprobs(sampler.compute_logprobs(logits), sampled, count)
+        logprobs = gather_block_logprobs(sampler.compute_logprobs(logits), sampled, count)
     return SamplerOutput(sampled_token_ids=sampled, logprobs_tensors=logprobs)
+
+
+def emitted_block_logprobs(logits, sampled, valid, count, sampler):
+    """Score the rows retained by vLLM's synchronous output parser."""
+    size = int(valid.sum())
+    if valid[:size].all():
+        logits = logits[:size]
+        ids = sampled[0, :size]
+    else:
+        # The verifier normally emits a contiguous prefix. Match the parser's
+        # actual mask if it removes an invalid ID from the middle of a block.
+        import torch
+
+        rows = torch.as_tensor(valid.nonzero()[0], device=logits.device)
+        logits = logits.index_select(0, rows)
+        ids = sampled[0].index_select(0, rows)
+    scores = gather_block_logprobs(sampler.compute_logprobs(logits), ids, count)
+    return scores.tolists([0, size])
 
 
 class InklingMI50ForCausalLM(nn.Module):

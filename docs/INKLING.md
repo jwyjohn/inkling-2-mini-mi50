@@ -102,6 +102,10 @@ For synchronous greedy requests with raw output logprobs, vLLM consumes the targ
 
 On the same 8,369-token follow-up, the first top-three request after server startup took 2.453 s, down from 3.258 s. Decode on this request went from 33.73 to 38.29 tok/s. After warm-up it went from 118.71 to 119.37 tok/s. Both versions reused 8,343 prompt tokens and returned identical token IDs and top-three logprobs for all 58 positions. The ordinary 8K cold turn measured 2,167.01 prefill and 124.13 decode tok/s, compared with 2,186.27 and 124.72 in the previous single observation. [Paired vLLM measurements](../benchmarks/inkling-2-mini_vllm_greedy_logprobs.json)
 
+For temperature sampling with DFlash2, vLLM still selects the bonus token, decides which proposals to accept, and draws the correction. The synchronous worker retains the original target logits until the output parser knows which positions emitted tokens. It computes raw output logprobs and ranks for those positions. Single-token sampled steps can use the same score gather.
+
+The 32,768-token MATH-500 #133 request at temperature 1, top-p 0.9 and seed 20261127 emitted 246 of 412 scheduled verifier rows over 77 rounds. Against the recorded cold worker with the same input, scored decode rose from 43.34 to 48.43 tok/s. Prefill including the first sample measured 1,956.04 tok/s, up from 1,858.43. The wall time fell from 23.653 s to 22.142 s. All 261 output IDs and every top-three logprob matched, and both responses ended at 120°. [Raw score timings and comparisons](../benchmarks/inkling-2-mini_vllm_emitted_scores.json)
+
 To prepare the vLLM target mount from the official snapshot, choose an empty output directory and run the following once. The target and draft revisions are listed below. The same W8A8 directory can be passed to the Go pack exporter.
 
 ```bash

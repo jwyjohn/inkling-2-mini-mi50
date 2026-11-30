@@ -1,0 +1,79 @@
+{
+  "previous_commit": "615e84f03c0cadbd6f4e55977edcc9f9660c5267",
+  "previous_image": "sha256:9ecbee5a44b97c66f8390ffd1c806352c52e3f470392d5e83e2565b686fba883",
+  "previous_measured_image": "sha256:6cd2ccbf648077433d3cd804905f8be14eae1d063add00c3b873cd3874185e31",
+  "image": "sha256:ed2722498d3dd34c3505f08bfcb7c72aaca5c3272aa55cee773134bce1a43ba6",
+  "archive_sha256": "16e77b7b19c5e54a015cdbdae99e473501aa30ed4166719aeecfeef74754f065",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "Single MI50 and one 32768-token MATH-500 #133 completions request on a cold vLLM worker. W8A8 target, FP16 DFlash2, temperature 1, top-p 0.9, seed 20261127, raw top-three output logprobs, cap 512. Compare to the retained cold result in inkling-2-mini_vllm_discarded_prefill.json. Candidate instrumentation printed the emitted and scheduled score rows once per block. Prefill includes sampling the first output token. Decode excludes it. One observation per version, including first-use costs.",
+  "comparison": "All input and output token IDs, text, complete API logprobs and finish reason matched the retained control. Both responses stopped naturally and answered 120 degrees.",
+  "verifier_rows": {
+    "blocks": 77,
+    "emitted": 246,
+    "scheduled": 412,
+    "unscored": 166
+  },
+  "previous": {
+    "prompt_tokens": 32768,
+    "cached_tokens": 0,
+    "output_tokens": 261,
+    "finish": "stop",
+    "output_ids_sha256": "64ce4a82031e29f011927c2bcae1dfc3b536b7cc2d6182954fb2f29240de7899",
+    "prompt_ids_sha256": "8e452ad231da01e5270da8f7f6189527ccf6471a2d6ebc8420fb43fb8fa6b887",
+    "wall_s": 23.653088,
+    "logprobs_sha256": "b1c9767488c2886e06c1e5c66a537dde3e332d92fa6ce3f8d331c2cc462e96f3",
+    "prefill_s": 17.632059,
+    "prefill_tps": 1858.43,
+    "decode_s": 5.99849,
+    "decode_tps": 43.34,
+    "rounds": 77,
+    "proposed": 335,
+    "accepted": 169
+  },
+  "current": {
+    "prompt_tokens": 32768,
+    "cached_tokens": 0,
+    "output_tokens": 261,
+    "finish": "stop",
+    "output_ids_sha256": "64ce4a82031e29f011927c2bcae1dfc3b536b7cc2d6182954fb2f29240de7899",
+    "prompt_ids_sha256": "8e452ad231da01e5270da8f7f6189527ccf6471a2d6ebc8420fb43fb8fa6b887",
+    "wall_s": 22.142243,
+    "logprobs_sha256": "b1c9767488c2886e06c1e5c66a537dde3e332d92fa6ce3f8d331c2cc462e96f3",
+    "prefill_s": 16.752237,
+    "prefill_tps": 1956.04,
+    "decode_s": 5.368674,
+    "decode_tps": 48.43,
+    "rounds": 77,
+    "proposed": 335,
+    "accepted": 169
+  },
+  "score_microbenchmark": {
+    "method": "One MI50, eight synthetic FP32 vocabulary rows from one allocation, raw top-three scores. Compare vLLM _get_logprobs_tensors and parse_output to deferred scoring in parse_output. Includes copying IDs and output scores to CPU. Each scope warmed once and timed in alternating order over eight repetitions. Token IDs, scores, ranks and offsets matched exactly. Values are wall-clock medians in milliseconds. Keys are the emitted row counts.",
+    "ms": {
+      "3": {
+        "base": 1.0904,
+        "current": 0.5985
+      },
+      "8": {
+        "base": 1.0134,
+        "current": 0.6687
+      }
+    }
+  },
+  "discarded_recovery_experiment": {
+    "method": "Compute only the first correction with eager tensor operations while reproducing the vLLM randomness. Explicit seeded and default generator checks passed. MI50 GPU event medians in milliseconds over eight alternate-order measurements of random rejection at each draft depth, with bonus and filtered target logits already supplied. The release uses the stock vLLM rejection sampler.",
+    "ms": {
+      "3": {
+        "base": 0.4593,
+        "candidate": 0.5686
+      },
+      "7": {
+        "base": 0.4494,
+        "candidate": 0.5579
+      }
+    }
+  }
+}

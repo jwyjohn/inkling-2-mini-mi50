@@ -93,8 +93,69 @@ assert s.count(old) == 1
 # Empty groups allocate no vLLM KV blocks. Keep request hit statistics on
 # the manager while the Inkling worker owns the physical KV and checkpoints.
 p.write_text(s.replace(old, "            enable_caching=self.enable_caching and bool(kv_cache_config.kv_cache_groups),"))
+p = Path("/app/vllm/vllm/v1/sample/sampler.py")
+s = p.read_text()
+old = "        num_logprobs = sampling_metadata.max_num_logprobs"
+assert s.count(old) == 1
+s = s.replace(old, old + """
+        inkling_single_score = (num_logprobs is not None and 0 <= num_logprobs <= logits.shape[1]
+                               and logprobs_mode == "raw_logprobs" and sampling_metadata.all_random
+                               and logits.shape[0] == 1 and not predict_bonus_token
+                               and getattr(logits, "_inkling_greedy_token", None) is not None)""")
+old = """            logprobs_tensors = self.gather_logprobs(
+                raw_logprobs, num_logprobs, token_ids=sampled
+            )"""
+assert s.count(old) == 1
+s = s.replace(old, """            if inkling_single_score:
+                from inkling.vllm_model import gather_block_logprobs
+                logprobs_tensors = gather_block_logprobs(raw_logprobs, sampled, num_logprobs)
+            else:
+""" + indent(old, "    "))
+p.write_text(s)
+p = Path("/app/vllm/vllm/v1/sample/rejection_sampler.py")
+s = p.read_text()
+old = "        bonus_logits = logits[bonus_logits_indices]"
+assert s.count(old) == 1
+s = s.replace(old, """        inkling_random_block = (
+            getattr(logits, "_inkling_random_block", False) and draft_probs is None
+            and not self.synthetic_mode and self.sampler.logprobs_mode == "raw_logprobs"
+            and not sampling_metadata.logprob_token_ids
+            and (sampling_metadata.max_num_logprobs is None
+                 or 0 <= sampling_metadata.max_num_logprobs <= logits.shape[1])
+        )
+        bonus_logits = logits[-1:].clone() if inkling_random_block else logits[bonus_logits_indices]""")
+old = "                max_num_logprobs=-1,"
+assert s.count(old) == 1
+s = s.replace(old, "                max_num_logprobs=None if inkling_random_block else -1,")
+old = "        raw_target_logits = logits[target_logits_indices]"
+assert s.count(old) == 1
+s = s.replace(old, "        raw_target_logits = logits[:-1] if inkling_random_block else logits[target_logits_indices]")
+old = "        if sampling_metadata.max_num_logprobs is not None:\n            logprobs_tensors = self._get_logprobs_tensors("
+assert s.count(old) == 1
+s = s.replace(old, """        if inkling_random_block and sampling_metadata.max_num_logprobs is not None:
+            output_token_ids._inkling_raw_scores = (logits, sampling_metadata.max_num_logprobs, self.sampler)
+        elif sampling_metadata.max_num_logprobs is not None:
+            logprobs_tensors = self._get_logprobs_tensors(""")
+old = "        output_logprobs = None\n        if logprobs_tensors is not None:"
+assert s.count(old) == 1
+s = s.replace(old, """        output_logprobs = None
+        raw_scores = getattr(output_token_ids, "_inkling_raw_scores", None)
+        if raw_scores is not None:
+            from inkling.vllm_model import emitted_block_logprobs
+            logits, count, sampler = raw_scores
+            output_logprobs = emitted_block_logprobs(logits, output_token_ids, valid_mask[0], count, sampler)
+        elif logprobs_tensors is not None:""")
+p.write_text(s)
 p = Path("/app/vllm/vllm/v1/worker/gpu_model_runner.py")
 s = p.read_text()
+old = "        sampler_output = self.rejection_sampler("
+assert s.count(old) == 1
+s = s.replace(old, """        if (self._inkling_verify_metadata and sampling_metadata.all_random
+                and logits is not None and getattr(logits, "_inkling_verified_tokens", None) is not None
+                and 2 <= len(logits) <= len(self._inkling_verify_metadata) + 1
+                and spec_decode_metadata is self._inkling_verify_metadata[len(logits) - 2]):
+            logits._inkling_random_block = True
+""" + old)
 start = s.index("            from lfm3_megakernel.greedy_sampler import create_lfm3_greedy_samplers")
 end = s.index("\n        self.num_spec_tokens = 0", start)
 s = s[:start] + '            if vllm_config.model_config.hf_config.model_type != "inkling_mi50":\n' + indent(s[start:end], "    ") + s[end:]
