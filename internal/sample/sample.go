@@ -220,16 +220,30 @@ func topCandidates(lg []float32, k int) []cand {
 	return buf
 }
 
-// Bound the full normalizer, then visit the leading CDF intervals in their
-// original score and token-ID order. Return a token only if both bounds pick it.
-func drawLeading(lg []float32, leading []cand, temp, uniform float64) (int32, bool) {
+// Certify a draw, or a nucleus cutoff, in the leading ranks. An ambiguous
+// boundary or a surviving tail goes back to the full ranked sampler.
+func drawLeading(lg []float32, leading []cand, p *Params, uniform float64) (int32, bool) {
+	temp := float64(p.Temperature)
 	top := float64(leading[0].v) / temp
+	if p.MinP > 0 {
+		// Once even the last leader falls below min-p, every omitted score
+		// has zero weight in the reference top-p and draw calculations.
+		last := math.Exp(float64(leading[len(leading)-1].v)/temp - top)
+		if last < float64(p.MinP) {
+			return drawRanked(leading, p, uniform), true
+		}
+		return 0, false
+	}
+	fraction := uniform
+	if p.TopP < 1 {
+		fraction = float64(p.TopP)
+	}
 	// At this cutoff at most 1/n total mass is omitted before rounding the
 	// cutoff to FP32. Use that actual rounded cutoff for the upper bound.
 	cutoff := float32(float64(leading[0].v) - 2*math.Log(float64(len(lg)))*temp)
 	// Every normalized weight is at most one. Once the observed mass alone
 	// puts the draw past all leaders, the ranked sampler can handle the tail.
-	tailAt := float64(len(leading)) / uniform
+	tailAt := float64(len(leading)) / fraction
 	var mass float64
 	skipped := 0
 	for _, v := range lg {
@@ -246,14 +260,26 @@ func drawLeading(lg []float32, leading []cand, temp, uniform float64) (int32, bo
 	// Reordering n positive binary64 additions can change the normalizer.
 	// Four machine epsilons per term cover both orders and the rounded bounds.
 	margin := upper * (float64(len(lg)) * 0x1p-50)
-	low, high := uniform*(mass-margin), uniform*(upper+margin)
+	low, high := fraction*(mass-margin), fraction*(upper+margin)
+	if p.TopP < 1 {
+		// The reference sums the removed tail in reverse order. Include its
+		// absolute rounding error even when top-p is close to zero.
+		low, high = fraction*mass-margin, fraction*upper+margin
+	}
 	var prefix float64
-	for _, c := range leading {
+	for i, c := range leading {
 		prefix += math.Exp(float64(c.v)/temp - top)
 		if high < prefix {
+			if p.TopP < 1 {
+				// Both mass bounds require precisely these ranks. Sum and
+				// sample them in the same order as the full reference.
+				unfiltered := *p
+				unfiltered.TopP = 1
+				return drawRanked(leading[:i+1], &unfiltered, uniform), true
+			}
 			return c.i, true
 		}
-		if low < prefix {
+		if low <= prefix {
 			break
 		}
 	}
@@ -266,18 +292,17 @@ func Draw(lg []float32, p *Params, rng *rand.Rand) int32 {
 		return Argmax(lg)
 	}
 	k := p.TopK
-	unfiltered := len(lg) >= 4096 && (k <= 0 || k >= len(lg)) && p.TopP == 1 && p.MinP == 0
-	if unfiltered {
+	tryLeading := len(lg) >= 4096 && (k <= 0 || k >= len(lg)) && p.TopP > 0 && p.TopP <= 1 && p.MinP >= 0 && p.MinP <= 1
+	if tryLeading {
 		k = 16
 	}
 	cands := topCandidates(lg, k)
 	if len(cands) == 0 {
 		return Argmax(lg)
 	}
-	temp := float64(p.Temperature)
 	uniform := rng.Float64()
-	if unfiltered && len(cands) < len(lg) {
-		if id, ok := drawLeading(lg, cands, temp, uniform); ok {
+	if tryLeading && len(cands) >= k && len(cands) < len(lg) {
+		if id, ok := drawLeading(lg, cands, p, uniform); ok {
 			return id
 		}
 		cands = topCandidates(lg, p.TopK)

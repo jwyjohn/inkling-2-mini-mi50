@@ -191,13 +191,13 @@ func TestUnfilteredCDFBoundaries(t *testing.T) {
 	for _, c := range ranked {
 		sum += math.Exp(float64(c.v))
 	}
-	if id, ok := drawLeading(lg, leading, 1, 0); !ok || id != ranked[0].i {
+	if id, ok := drawLeading(lg, leading, &p, 0); !ok || id != ranked[0].i {
 		t.Fatal("a zero draw must select the first tied maximum")
 	}
-	if _, ok := drawLeading(lg, leading, 1, 1/sum); ok {
+	if _, ok := drawLeading(lg, leading, &p, 1/sum); ok {
 		t.Fatal("an ambiguous interval at the first CDF boundary must use the ranked path")
 	}
-	if _, ok := drawLeading(lg, leading, 1, 0.99); ok {
+	if _, ok := drawLeading(lg, leading, &p, 0.99); ok {
 		t.Fatal("a tail draw must use the ranked path")
 	}
 	a, b := rng(), rng()
@@ -208,5 +208,48 @@ func TestUnfilteredCDFBoundaries(t *testing.T) {
 	}
 	if a.Uint64() != b.Uint64() {
 		t.Fatal("seed streams diverged")
+	}
+}
+
+func TestLargeVocabularyNucleus(t *testing.T) {
+	lg := make([]float32, 8192)
+	for i := range lg {
+		lg[i] = -80
+	}
+	for i := 0; i < 40; i++ {
+		lg[i*137] = -float32(i/2) / 3
+	}
+	lg[1] = float32(math.Inf(-1))
+	leading, ranked := topCandidates(lg, 16), topCandidates(lg, 0)
+	for _, tc := range []struct {
+		p, minP   float32
+		certified bool
+	}{
+		{0.75, 0, true}, {0.9999, 0, false},
+		{0.85, 0.25, true}, {1, 0.001, false},
+	} {
+		p := Params{Temperature: 1, TopP: tc.p, MinP: tc.minP}
+		a, b := rng(), rng()
+		for i := 0; i < 24; i++ {
+			u := b.Float64()
+			id, ok := drawLeading(lg, leading, &p, u)
+			want := drawRanked(ranked, &p, u)
+			if ok != tc.certified || ok && id != want || Draw(lg, &p, a) != want {
+				t.Fatalf("p=%g min-p=%g draw=%d: got (%d,%t), want token %d, certification %t", tc.p, tc.minP, i, id, ok, want, tc.certified)
+			}
+		}
+		if a.Uint64() != b.Uint64() {
+			t.Fatal("seed streams diverged")
+		}
+	}
+	// At p=1/2 two equal leaders alone put the first rank exactly on
+	// the cutoff. Leave the inclusivity decision to the ranked sampler.
+	for i := range lg {
+		lg[i] = -1000
+	}
+	lg[3], lg[9] = 0, 0
+	p := Params{Temperature: 1, TopP: 0.5}
+	if _, ok := drawLeading(lg, topCandidates(lg, 16), &p, 0.3); ok {
+		t.Fatal("certified an ambiguous nucleus cutoff")
 	}
 }
