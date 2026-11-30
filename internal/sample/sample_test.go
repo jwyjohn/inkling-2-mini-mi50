@@ -253,3 +253,46 @@ func TestLargeVocabularyNucleus(t *testing.T) {
 		t.Fatal("certified an ambiguous nucleus cutoff")
 	}
 }
+
+func TestVerifierWinnerDraw(t *testing.T) {
+	lg := make([]float32, 8192)
+	for i := range lg {
+		lg[i] = -80
+	}
+	p := Params{Temperature: 1, TopP: 1}
+	// The highest 40 scores tie. A high draw selects beyond the usual 16 leaders.
+	for i := 0; i < 40; i++ {
+		lg[3*i+2] = 0
+	}
+	if id, ok := drawSparse(lg, &p, 2, .913); !ok || id != 3*36+2 {
+		t.Fatalf("sparse tail draw got %d (certified %t)", id, ok)
+	}
+	// CDF equality cannot be decided from the bounds.
+	if _, ok := drawSparse(lg, &p, 2, .5); ok {
+		t.Fatal("certified a draw on a tied CDF boundary")
+	}
+	for _, dense := range []bool{false, true} {
+		if dense {
+			for i := 0; i < 65; i++ {
+				lg[500+i] = -.5
+			}
+			if _, ok := drawSparse(lg, &p, 2, .1); ok {
+				t.Fatal("a dense shortlist must fall back")
+			}
+		}
+		ranked := topCandidates(lg, 0)
+		for _, cutoff := range []float32{1, .91, .5} {
+			p.TopP = cutoff
+			a, b := rng(), rng()
+			for i := 0; i < 12; i++ {
+				got := DrawWithWinner(lg, &p, a, 2)
+				if want := drawRanked(ranked, &p, b.Float64()); got != want {
+					t.Fatalf("dense=%v top-p=%g got %d, want %d", dense, cutoff, got, want)
+				}
+			}
+			if a.Uint64() != b.Uint64() {
+				t.Fatal("fallback consumed an extra draw")
+			}
+		}
+	}
+}

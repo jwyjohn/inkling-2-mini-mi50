@@ -67,7 +67,11 @@ func (s *targetSampler) draw(raw []float32, produced int) int32 {
 // only reads the original row and can run concurrently with later selections.
 func (s *targetSampler) selectToken(raw []float32, winner int32, produced int, direct bool) int32 {
 	if !direct {
-		winner = s.draw(raw, produced)
+		if s.adjust || produced < s.req.MinTokens {
+			winner = s.draw(raw, produced)
+		} else {
+			winner = sample.DrawWithWinner(raw, &s.req.Params, s.rng, winner)
+		}
 	}
 	if s.history != nil {
 		s.history.Observe(winner)

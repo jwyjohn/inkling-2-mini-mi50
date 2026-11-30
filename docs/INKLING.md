@@ -135,6 +135,10 @@ For unrestricted top-k with top-p below one, the sampler bounds the total probab
 
 One cold 8,192-token run of MATH-500 #133 at temperature 1 and top-p 0.9 went from 73.37 to 104.65 decode tok/s. The same-session replay with top-three logprobs went from 70.92 to 98.64 tok/s and hit all 8,192 target positions and all 2,048 first-window draft rows. Both versions answered 120° with identical output tokens and replay logprobs across all 156 positions. [Paired nucleus sampling results](../benchmarks/inkling-2-mini_nucleus.json)
 
+When the verifier reports the raw winner for a sampled row, the host uses its score to set a cutoff before scanning the vocabulary. It keeps up to 64 candidate scores above the cutoff, orders them with ties in token-ID order, and bounds the total weight below the cutoff. If the bounds determine the draw or nucleus, it uses that result. Dense rows and ambiguous cutoffs use the previous sampler with the same random draw. Rows with modified logits or a missing winner keep their existing sampling path.
+
+On one paired 8K MATH-500 #133 request, default temperature-1 decode measured 97.74 and 98.91 tok/s before and after the change. A same-session top-p 0.9 replay with three logprobs measured 98.93 and 99.66 tok/s and reused the entire prompt. All 154 cold and 156 replay token IDs matched, as did every replay logprob. Cold prefill measured 2,244.83 and 2,242.91 tok/s. [Verifier-winner sampling comparison](../benchmarks/inkling-2-mini_verifier_winner.json)
+
 ### Penalties and minimum output length
 
 One cold 8,192-token MATH-500 #133 request used greedy sampling, repetition penalty 1.01, frequency penalty 0.025 and presence penalty 0.1. Single-token decode measured 69.52 tok/s. DFlash2 reached 111.89 tok/s and accepted 106 of 156 proposals in 30 verification rounds. Both builds returned 120°. Their outputs shared the first 10 tokens and reached natural stops at 151 and 138 tokens respectively. Cold prefill measured 2,241.51 and 2,241.55 tok/s.

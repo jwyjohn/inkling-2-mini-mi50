@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"math/rand/v2"
+	"slices"
 	"sort"
 )
 
@@ -249,9 +250,18 @@ func drawLeading(lg []float32, leading []cand, p *Params, uniform float64) (int3
 		}
 	}
 	upper := mass + float64(skipped)*math.Exp(float64(cutoff)/temp-top)
+	return drawBounded(leading, p, uniform, top, mass, upper, len(lg))
+}
+
+func drawBounded(leading []cand, p *Params, uniform, top, mass, upper float64, size int) (int32, bool) {
+	temp := float64(p.Temperature)
+	fraction := uniform
+	if p.TopP < 1 {
+		fraction = float64(p.TopP)
+	}
 	// Reordering n positive binary64 additions can change the normalizer.
 	// Four machine epsilons per term cover both orders and the rounded bounds.
-	margin := upper * (float64(len(lg)) * 0x1p-50)
+	margin := upper * (float64(size) * 0x1p-50)
 	low, high := fraction*(mass-margin), fraction*(upper+margin)
 	if p.TopP < 1 {
 		// The reference sums the removed tail in reverse order. Include its
@@ -278,21 +288,74 @@ func drawLeading(lg []float32, leading []cand, p *Params, uniform float64) (int3
 	return 0, false
 }
 
+// A verifier winner supplies the maximum before scanning the vocabulary.
+// Keep all scores above a cutoff and bound the mass of every omitted token.
+// A dense row or ambiguous boundary uses the usual ranked draw.
+func drawSparse(lg []float32, p *Params, winner int32, uniform float64) (int32, bool) {
+	temp := float64(p.Temperature)
+	top := float64(lg[winner]) / temp
+	// At the unrounded cutoff the entire omitted mass is at most 1/128
+	// of the winner's weight. Bound it with the actual FP32 threshold.
+	cutoff := float32(float64(lg[winner]) - temp*math.Log(float64(len(lg))*128))
+	var storage [64]cand
+	head := storage[:0]
+	for id, score := range lg {
+		if score < cutoff {
+			continue
+		}
+		if len(head) == len(storage) {
+			return 0, false
+		}
+		head = append(head, cand{score, int32(id)})
+	}
+	// The scan appends tied logits in token-ID order.
+	slices.SortStableFunc(head, func(a, b cand) int {
+		if a.v > b.v {
+			return -1
+		}
+		if a.v < b.v {
+			return 1
+		}
+		return 0
+	})
+	var mass float64
+	for _, c := range head {
+		mass += math.Exp(float64(c.v)/temp - top)
+	}
+	upper := mass + float64(len(lg)-len(head))*math.Exp(float64(cutoff)/temp-top)
+	return drawBounded(head, p, uniform, top, mass, upper, len(lg))
+}
+
 // Draw selects the next token from penalized logits.
 func Draw(lg []float32, p *Params, rng *rand.Rand) int32 {
+	return DrawWithWinner(lg, p, rng, -1)
+}
+
+// DrawWithWinner accepts the raw logits' device argmax, or -1 when no
+// winner is available. A probabilistic draw advances the RNG once.
+func DrawWithWinner(lg []float32, p *Params, rng *rand.Rand, winner int32) int32 {
 	if p.Greedy() {
 		return Argmax(lg)
 	}
 	k := p.TopK
 	tryLeading := len(lg) >= 4096 && (k <= 0 || k >= len(lg)) && p.TopP > 0 && p.TopP <= 1 && p.MinP >= 0 && p.MinP <= 1
+	uniform := -1.
 	if tryLeading {
+		if winner >= 0 && int(winner) < len(lg) && p.MinP == 0 && !math.IsNaN(float64(lg[winner])) && !math.IsInf(float64(lg[winner]), 0) {
+			uniform = rng.Float64()
+			if id, ok := drawSparse(lg, p, winner, uniform); ok {
+				return id
+			}
+		}
 		k = 16
 	}
 	cands := topCandidates(lg, k)
 	if len(cands) == 0 {
 		return Argmax(lg)
 	}
-	uniform := rng.Float64()
+	if uniform < 0 {
+		uniform = rng.Float64()
+	}
 	if tryLeading && len(cands) >= k && len(cands) < len(lg) {
 		if id, ok := drawLeading(lg, cands, p, uniform); ok {
 			return id
