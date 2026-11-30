@@ -58,6 +58,18 @@ docker run --rm --device /dev/kfd --device /dev/dri --ipc=host \
   -p 127.0.0.1:18150:8000 local/lfm3-inkling:vllm
 ```
 
+### Measured cold throughput
+
+Each row uses a single cold MATH-500 #133 request at temperature zero with DFlash2, no output logprobs and a naturally terminated answer of 120°. Prefill counts newly computed prompt tokens. Decode excludes the first output token. The 8K result was recorded on the preceding vLLM image.
+
+| Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Serving commit and measurements |
+| ---: | ---: | ---: | ---: | --- |
+| 8,192 | 152 | 2,167.01 | 124.13 | [041b67e](../benchmarks/inkling-2-mini_vllm_greedy_logprobs.json) |
+| 32,768 | 150 | 2,013.18 | 110.07 | [abcb9f3](../benchmarks/inkling-2-mini_vllm_draft_window.json) |
+| 131,072 | 130 | 1,453.44 | 82.73 | [abcb9f3](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
+
+At 128K, emitting the 129 tokens following the first took 1.559 s. At 300 tok/s the same work would need to finish in 0.430 s. A host scheduling trial valued each extra verifier row against the observed token rate of recent fresh draft blocks. This reduced speculative rounds from 28 to 25, while single-token steps rose from 7 to 13. Cold decode took 1.558 s and exact-replay decode fell from 94.61 to 93.68 tok/s. Both versions answered correctly, but their token sequences diverged after the first 84 outputs. The release retains the per-block width policy. [128K trial and counters](../benchmarks/inkling-2-mini_vllm_long_depth.json)
+
 On MATH-500 #133, the greedy vLLM verifier accepted 120 of 182 proposals over 31 rounds at 8K. Earlier vLLM scheduling verified 214 proposals for the same 120 accepts. The current cold request measured 2,145.45 prefill and 124.71 decode tok/s. The previous vLLM release measured 2,179.88 and 118.25 on the same input IDs. A follow-up hit 8,192 of 8,229 prompt tokens and reached 144.85 decode tok/s. Both turns returned all 152 and 144 reference output IDs respectively. Each rate is a single observation. [vLLM integration measurements](../benchmarks/inkling-2-mini_vllm_port.json)
 
 The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that prompt it checks the committed tokens, stop IDs and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the row group and global KV partition stay the same.
