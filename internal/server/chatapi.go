@@ -15,6 +15,9 @@ import (
 // chatPrompt renders and tokenizes a chat request. The returned bool is whether the
 // prompt ends inside an open <think> block.
 func (s *Server) chatPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, error) {
+	if s.inkling {
+		return s.inklingPrompt(o)
+	}
 	messages := o.Arr("messages")
 	if len(messages) == 0 {
 		return nil, nil, false, errors.New("messages is required")
@@ -237,6 +240,36 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	j := s.submit(r, g.request(prompt))
 	track := newTextTracker(s.Tok, g)
 
+	inklingThought := false
+	push := func(id int32) string {
+		if s.inkling && s.Tok.IsSpecial(id) {
+			switch string(s.Tok.TokenBytes(id)) {
+			case "<|content_thinking|>":
+				inklingThought = true
+				return ""
+			case "<|end_message|>":
+				if inklingThought {
+					inklingThought = false
+					return ""
+				}
+			}
+			return ""
+		}
+		return track.push(id)
+	}
+	feed := func(text string) []Event {
+		if !s.inkling {
+			return parser.Feed(text)
+		}
+		if text == "" {
+			return nil
+		}
+		if inklingThought {
+			return []Event{{Reasoning: text}}
+		}
+		return []Event{{Content: text}}
+	}
+
 	if !g.stream {
 		var reasoning, content strings.Builder
 		var ids []int32
@@ -252,19 +285,19 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if g.logprobs >= 0 {
 				lps = append(lps, s.chatLogprob(st, g))
 			}
-			apply(parser.Feed(track.push(st.Token)))
+			apply(feed(push(st.Token)))
 			if track.hit != "" {
 				j.cancel.Store(true)
 			}
 		}
-		apply(parser.Feed(track.flush()))
+		apply(feed(track.flush()))
 		apply(parser.Finish())
 		result := <-j.done
 		if result.err != nil {
 			writeError(w, 500, result.err.Error())
 			return
 		}
-		reason, stopReason := finishReason(result.res, track.hit != "")
+		reason, stopReason := s.finishReason(result.res, track.hit != "")
 		if track.hit != "" {
 			stopReason = track.hit
 		}
@@ -292,7 +325,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if g.tokenIDs {
 			choice["token_ids"] = ids
 		}
-		resp := map[string]any{"id": id, "object": "chat.completion", "created": created, "model": ModelName,
+		resp := map[string]any{"id": id, "object": "chat.completion", "created": created, "model": s.modelID,
 			"choices": []any{choice}, "usage": usageOf(len(prompt), len(ids), result.res.CachedTokens)}
 		if g.tokenIDs {
 			resp["prompt_token_ids"] = prompt
@@ -303,7 +336,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	f := sseHeaders(w)
 	chunkOf := func(choice map[string]any) map[string]any {
-		return map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": ModelName,
+		return map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": s.modelID,
 			"choices": []any{choice}}
 	}
 	send := func(delta map[string]any, finish, stop any, lp any, ids []int32, n int) {
@@ -347,7 +380,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	for st := range j.steps {
 		n++
-		text := track.push(st.Token)
+		text := push(st.Token)
 		if track.hit != "" {
 			j.cancel.Store(true)
 		}
@@ -356,11 +389,11 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			lp = map[string]any{"content": []chatContentLogprob{s.chatLogprob(st, g)}}
 		}
 		ids := []int32{st.Token}
-		if !emit(parser.Feed(text), ids, lp) && (g.tokenIDs || lp != nil) {
+		if !emit(feed(text), ids, lp) && (g.tokenIDs || lp != nil) {
 			send(map[string]any{"content": ""}, nil, nil, lp, ids, n)
 		}
 	}
-	emit(parser.Feed(track.flush()), nil, nil)
+	emit(feed(track.flush()), nil, nil)
 	emit(parser.Finish(), nil, nil)
 	result := <-j.done
 	if result.err != nil {
@@ -368,7 +401,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		return
 	}
-	reason, stopReason := finishReason(result.res, track.hit != "")
+	reason, stopReason := s.finishReason(result.res, track.hit != "")
 	if track.hit != "" {
 		stopReason = track.hit
 	}
@@ -377,7 +410,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	send(map[string]any{}, reason, stopReason, nil, nil, n)
 	if g.includeUsage {
-		sendSSE(w, f, map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": ModelName,
+		sendSSE(w, f, map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": s.modelID,
 			"choices": []any{}, "usage": usageOf(len(prompt), n, result.res.CachedTokens)})
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")

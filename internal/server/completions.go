@@ -16,7 +16,7 @@ import (
 // unless add_special_tokens is false.
 func (s *Server) encodeText(o *ojson.Object, text string) []int32 {
 	ids := s.Tok.Encode(text)
-	if boolOf(o, "add_special_tokens", true) {
+	if !s.inkling && boolOf(o, "add_special_tokens", true) {
 		ids = append([]int32{model.BOS}, ids...)
 	}
 	return ids
@@ -89,7 +89,7 @@ func (s *Server) completions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, id := range prompt {
-		if id < 0 || id >= model.Vocab {
+		if id < 0 || int(id) >= s.Tok.VocabSize() {
 			writeError(w, 400, fmt.Sprintf("token id %d is out of vocabulary", id))
 			return
 		}
@@ -105,7 +105,7 @@ func (s *Server) completions(w http.ResponseWriter, r *http.Request) {
 	id := newID("cmpl-")
 	created := time.Now().Unix()
 	base := func(choice map[string]any) map[string]any {
-		return map[string]any{"id": id, "object": "text_completion", "created": created, "model": ModelName,
+		return map[string]any{"id": id, "object": "text_completion", "created": created, "model": s.modelID,
 			"choices": []any{choice}}
 	}
 	j := s.submit(r, g.request(prompt))
@@ -132,7 +132,7 @@ func (s *Server) completions(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, result.err.Error())
 			return
 		}
-		reason, stopReason := finishReason(result.res, track.hit != "")
+		reason, stopReason := s.finishReason(result.res, track.hit != "")
 		if track.hit != "" {
 			stopReason = track.hit
 		}
@@ -184,13 +184,13 @@ func (s *Server) completions(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		return
 	}
-	reason, stopReason := finishReason(result.res, track.hit != "")
+	reason, stopReason := s.finishReason(result.res, track.hit != "")
 	if track.hit != "" {
 		stopReason = track.hit
 	}
 	sendSSE(w, f, base(map[string]any{"index": 0, "text": rest, "logprobs": nil, "finish_reason": reason, "stop_reason": stopReason}))
 	if g.includeUsage {
-		chunk := map[string]any{"id": id, "object": "text_completion", "created": created, "model": ModelName,
+		chunk := map[string]any{"id": id, "object": "text_completion", "created": created, "model": s.modelID,
 			"choices": []any{}, "usage": usageOf(len(prompt), n, result.res.CachedTokens)}
 		sendSSE(w, f, chunk)
 	}

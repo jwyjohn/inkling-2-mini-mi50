@@ -43,6 +43,9 @@ type Backend interface {
 
 // Server owns the single GPU worker.
 type Server struct {
+	modelID    string
+	eos        int32
+	inkling    bool
 	backend    Backend
 	Tok        *tokenizer.Tokenizer
 	MaxContext int
@@ -65,7 +68,7 @@ type jobResult struct {
 // New starts the GPU worker. KFD queues are not thread-bound, but pinning the worker
 // keeps its polling loop on one core.
 func New(e Backend, tok *tokenizer.Tokenizer, maxContext int) *Server {
-	s := &Server{backend: e, Tok: tok, MaxContext: maxContext, jobs: make(chan *job, 1024)}
+	s := &Server{modelID: ModelName, eos: model.EOS, backend: e, Tok: tok, MaxContext: maxContext, jobs: make(chan *job, 1024)}
 	go s.worker()
 	return s
 }
@@ -88,6 +91,8 @@ func (s *Server) worker() {
 		close(j.steps)
 		if err != nil {
 			log.Printf("generation failed: %v", err)
+		} else if s.inkling {
+			log.Printf("prompt %d (cached %d), prefill %.2f tok/s, decode %.2f tok/s (%d output), %d rounds, %d verified, %d accepted", res.PromptTokens, res.CachedTokens, float64(res.PromptTokens-res.CachedTokens)/max(res.PrefillTime.Seconds(), 1e-9), float64(res.Output-1)/max(res.DecodeTime.Seconds(), 1e-9), res.Output, res.Rounds, res.Verified, res.Accepted)
 		} else {
 			log.Printf("prompt %d (cached %d) in %.2f s, output %d at %.1f tok/s, %d rounds, %d verified, %d drafts accepted", res.PromptTokens, res.CachedTokens,
 				res.PrefillTime.Seconds(), res.Output, float64(res.Output)/max(res.DecodeTime.Seconds(), 1e-9), res.Rounds, res.Verified, res.Accepted)
@@ -126,8 +131,8 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 
 func (s *Server) models(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{
-		"id": ModelName, "object": "model", "created": time.Now().Unix(), "owned_by": "lfm3-1.7b-mi50",
-		"root": ModelName, "parent": nil, "max_model_len": s.MaxContext,
+		"id": s.modelID, "object": "model", "created": time.Now().Unix(), "owned_by": "lfm3-1.7b-mi50",
+		"root": s.modelID, "parent": nil, "max_model_len": s.MaxContext,
 	}}})
 }
 
@@ -238,9 +243,12 @@ func (s *Server) parseOptions(o *ojson.Object, promptLen int) (*genOptions, erro
 	if promptLen >= s.MaxContext {
 		return nil, fmt.Errorf("this model's maximum context length is %d tokens, but the prompt has %d tokens", s.MaxContext, promptLen)
 	}
-	g := &genOptions{logprobs: -1, skipSpecial: true, stopTokens: map[int32]bool{model.EOS: true}}
+	g := &genOptions{logprobs: -1, skipSpecial: true, stopTokens: map[int32]bool{s.eos: true}}
 	p := &g.params
 	p.Temperature, p.TopP, p.TopK, p.RepetitionPenalty = defaultTemperature, 1, defaultTopK, defaultRepetition
+	if s.inkling {
+		p.Temperature, p.TopK, p.RepetitionPenalty = 1, 0, 1
+	}
 	if v, ok := numOf(o, "temperature"); ok {
 		p.Temperature = float32(v)
 	}
@@ -438,12 +446,12 @@ func (s *Server) submit(r *http.Request, req *model.Request) *job {
 	return j
 }
 
-func finishReason(res *model.Result, hitStop bool) (string, any) {
+func (s *Server) finishReason(res *model.Result, hitStop bool) (string, any) {
 	switch {
 	case hitStop:
 		return "stop", nil
 	case res != nil && res.Stopped:
-		if res.StopToken == model.EOS {
+		if res.StopToken == s.eos {
 			return "stop", nil
 		}
 		return "stop", res.StopToken

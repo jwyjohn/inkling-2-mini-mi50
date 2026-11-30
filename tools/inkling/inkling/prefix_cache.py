@@ -1,0 +1,256 @@
+"""Cross-request reuse of one MI50 sequence's resident causal state."""
+
+
+class SessionPrefix:
+    """Scheduler-side ownership and exact token identity for the worker's one slot."""
+
+    def __init__(self, rewind):
+        self.rewind = rewind
+        self.clear()
+
+    def clear(self):
+        self.owner = None
+        self.tokens = []
+        self.salt = None
+        self.prompt_end = 0
+        self.written_end = 0
+        self.prompt_written_end = 0
+
+    def admit(self, request, start=0):
+        # Any admitted request can overwrite the GPU rings, even a cache miss.
+        inherited = 0
+        if start:
+            inherited = self.written_end if start > self.prompt_end else self.prompt_written_end
+        self.clear()
+        self.owner = request.request_id
+        self.written_end = inherited
+        self.prompt_written_end = max(inherited, request.num_prompt_tokens)
+
+    def record_write(self, end):
+        # A rejected speculative row still occupies a physical ring slot.
+        self.written_end = max(self.written_end, end)
+
+    def finish(self, request):
+        if self.owner != request.request_id:
+            return
+        written_end, prompt_written_end = self.written_end, self.prompt_written_end
+        self.clear()
+        if (request.status.name not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED")
+                or request.resumable or request.prompt_embeds is not None
+                or request.has_encoder_inputs or request.lora_request is not None):
+            return
+        # The last sample and rejected proposals have no committed target KV.
+        end = min(request.num_computed_tokens, request.num_tokens - 1)
+        if end < request.num_prompt_tokens:
+            return
+        self.tokens = request.all_token_ids[:end]
+        self.salt = request.cache_salt
+        self.prompt_end = request.num_prompt_tokens
+        self.written_end = written_end if written_end >= end else end + self.rewind
+        self.prompt_written_end = prompt_written_end
+
+    def match(self, request):
+        ids = request.prompt_token_ids
+        if (not self.tokens or not ids or self.salt != request.cache_salt
+                or request.skip_reading_prefix_cache or request.resumable
+                or request.prompt_embeds is not None or request.has_encoder_inputs
+                or request.lora_request is not None or request.num_preemptions
+                or request.sampling_params is None
+                or request.sampling_params.prompt_logprobs is not None):
+            return 0
+        # Keep the last input for logits. Check the full live prefix first.
+        limit = len(ids) - 1
+        live = len(self.tokens)
+        if limit >= live and ids[:live] == self.tokens:
+            return live
+        # The convolution and draft feature rings have eight spare rows. Only
+        # the writes that actually occurred (including rejected proposals)
+        # determine how much of the committed output can still be rewound.
+        first_live = max(self.prompt_end + 1, self.written_end - self.rewind)
+        live_end = min(limit, live)
+        if first_live < live and first_live <= live_end and ids[:first_live] == self.tokens[:first_live]:
+            for i in range(first_live, live_end):
+                if ids[i] != self.tokens[i]:
+                    return i
+            return live_end
+        # The prompt checkpoint contains the preceding convolution taps, local
+        # KV window and draft features for every supported rewind position.
+        if (not self.rewind and len(ids) == self.prompt_end
+                and ids == self.tokens[:self.prompt_end]):
+            # vLLM samples this row using its saved hidden state. The worker
+            # restores state through the whole prompt before computing logits.
+            return limit
+        end = min(limit, self.prompt_end)
+        earliest = max(1, self.prompt_written_end - self.rewind)
+        if end < earliest or ids[:earliest] != self.tokens[:earliest]:
+            return 0
+        for i in range(earliest, end):
+            if ids[i] != self.tokens[i]:
+                return i
+        return end
+
+
+class DraftStep:
+    __slots__ = ("key", "lattice", "proposal", "submitted", "rejected_at")
+
+    def __init__(self, key):
+        self.key = key
+        self.lattice = None
+        self.proposal = None
+        self.submitted = None
+        self.rejected_at = None
+
+    def trim_rejected_tail(self, path):
+        if self.submitted is None:
+            return path
+        ids = tuple(path)
+        keep = len(ids)
+        if self.proposal == ids and self.rejected_at is not None:
+            # Preserve the original rejected ID and the verifier's four- or
+            # eight-position attention geometry. A changed 64-key tile count
+            # would also change the partition of the earlier global keys.
+            keep = max(self.rejected_at + 1, 4 if len(ids) >= 4 else 1)
+            anchor = self.key[0]
+            if (anchor + keep) // 64 != (anchor + len(ids)) // 64:
+                keep = len(ids)
+        self.proposal = ids
+        self.rejected_at = None
+        self.submitted = keep
+        return path[:keep] if keep < len(ids) else path
+
+
+class PromptDraftHistory:
+    """Fresh draft lattices for one exact prompt and one verified continuation."""
+
+    def __init__(self, prompt_end):
+        self.prompt_end = prompt_end
+        self.steps = []
+        self.cursor = 0
+
+    def step(self, anchor, sampled, limit, stop_ids, window, *, greedy=False):
+        # Limit retained CPU data to one draft window of generated positions.
+        index = self.cursor
+        if index is None:
+            return None
+        expected = self.steps[index - 1].key[0] + len(sampled) if index else self.prompt_end
+        if (anchor != expected or (not index and len(sampled) != 1)
+                or anchor - self.prompt_end >= window):
+            self.cursor = None
+            return None
+        if index:
+            previous = self.steps[index - 1]
+            accepted = len(sampled) - 1
+            previous.rejected_at = (accepted if previous.submitted is not None
+                                    and accepted < previous.submitted else None)
+        key = (anchor, tuple(sampled), limit, frozenset(stop_ids))
+        if index < len(self.steps) and key != self.steps[index].key:
+            del self.steps[index:]
+        if index == len(self.steps):
+            self.steps.append(DraftStep(key))
+        self.cursor += 1
+        step = self.steps[index]
+        # A non-greedy request still uses its draft lattice. Only a greedy
+        # proposal submitted from this step can establish a rejection hint.
+        step.submitted = 0 if greedy else None
+        return step
+
+
+class PromptCheckpoint:
+    """One prompt boundary for the sliding KV, convolution and draft rings."""
+
+    def __init__(self):
+        self.sizes = {}
+        self.length = 0
+        self.reused_prefix = 0
+        self.draft_history = None
+
+    def reserve(self, key, size):
+        # The backbone describes its state before the instruction stream is
+        # compiled. Use its actual sizes for all supported context/chunk sizes.
+        self.sizes[key] = size
+        return key
+
+    def bind(self, engine, schedule):
+        import torch
+
+        self.rewind = engine.conv_span - 3
+        # Each six-visit cycle ends with full attention. The eight global KV
+        # arrays stay in place while either branch appends to their prefix.
+        global_kv = {key for key in self.sizes if key[1] == "kv" and key[0] % 6 == 5}
+        size = sum(n for key, n in self.sizes.items() if key not in global_kv)
+        self.live = torch.empty(size, dtype=torch.uint8, device=engine.blob.device)
+        self.saved = torch.empty_like(self.live)
+        self.features = engine.features
+        self.saved_features = torch.empty_like(self.features) if self.features is not None else None
+        self.last_hidden = None
+        at = 0
+        for key, n in self.sizes.items():
+            if key in global_kv:
+                tensor = torch.empty(n, dtype=torch.uint8, device=engine.blob.device)
+            else:
+                tensor = self.live.narrow(0, at, n)
+                at += n
+            engine.states[key] = tensor
+        pointers = {key: value.data_ptr() for key, value in engine.states.items()}
+        for _, _, _, _, operands in schedule.code:
+            for i, arg in enumerate(operands):
+                if isinstance(arg, tuple) and arg in pointers:
+                    operands[i] = pointers[arg]
+
+    def save(self, length, hidden, last_token_id=None):
+        self.saved.copy_(self.live, non_blocking=True)
+        if self.features is not None:
+            self.saved_features[:length].copy_(self.features[:length], non_blocking=True)
+        self.last_token_id = last_token_id
+        self.last_hidden = hidden[-1:].clone()
+        self.last_scores = self.last_winner = None
+        if self.rewind:
+            # The sampler can modify scores and the next step overwrites the
+            # mapped host winner. Snapshot the original device values.
+            scores = getattr(hidden, "_inkling_block_logits", None)
+            if scores is not None:
+                if scores.numel():
+                    self.last_scores = scores[-1:].clone()
+                winner = getattr(scores, "_inkling_greedy_token", None)
+                if winner is not None:
+                    self.last_winner = winner.clone()
+        self.length = length
+        if self.rewind:
+            self.draft_history = PromptDraftHistory(length)
+
+    def replay_hidden(self, winner_only):
+        hidden = self.last_hidden.view_as(self.last_hidden)
+        if self.last_scores is not None:
+            scores = self.last_scores.clone()
+        elif winner_only and self.last_winner is not None:
+            scores = hidden[:, :0]
+            scores._inkling_winner_only = True
+        else:
+            return hidden
+        if self.last_winner is not None:
+            scores._inkling_greedy_token = self.last_winner.clone()
+        hidden._inkling_block_logits = scores
+        return hidden
+
+    def begin(self, start, prompt_length=None, last_token_id=None):
+        if start and not self.length:
+            raise RuntimeError("Prefix hit without a resident prompt checkpoint")
+        # The scheduler already compared every ID up to start. A speculative
+        # rewind can also land here when only the final input changed.
+        replay_last = bool(start and start == self.length - 1 and (
+            (not self.rewind and prompt_length is None)
+            or (prompt_length == self.length and last_token_id is not None
+                and last_token_id == self.last_token_id)))
+        if 0 < start <= self.length:
+            if not replay_last and start < self.length - self.rewind:
+                raise RuntimeError("Prefix hit exceeds the resident prompt checkpoint")
+            self.live.copy_(self.saved, non_blocking=True)
+            if self.features is not None:
+                self.features[:self.length].copy_(self.saved_features[:self.length], non_blocking=True)
+        if not replay_last:
+            self.length = 0
+            self.draft_history = None
+        elif self.draft_history is not None:
+            self.draft_history.cursor = 0
+        self.reused_prefix = self.length if replay_last else start
+        return replay_last

@@ -21,3 +21,9 @@ var Gemm []byte
 
 //go:embed ops.co
 var Ops []byte
+
+//go:embed inkling/libinkling.co
+var Inkling []byte
+
+//go:embed inkling/libinkling_prefill.co
+var InklingPrefill []byte

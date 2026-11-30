@@ -2,6 +2,8 @@
 
 # lfm3-1.7b-mi50
 
+This branch also serves Inkling-2-Mini with a separate static Go/KFD executable, single-stream DFlash2 and a mounted weight pack. [Build and run Inkling-2-Mini](docs/INKLING.md)
+
 Single-stream inference for [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) on an AMD Radeon Instinct MI50 (gfx906), written in Go.
 
 The result is one static ELF file holding the quantized weights, the tokenizer and every GPU kernel. It serves an OpenAI-compatible HTTP API and needs no Python, ROCm or libc at run time, only the kernel's amdgpu/KFD driver.

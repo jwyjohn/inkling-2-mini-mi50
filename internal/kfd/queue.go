@@ -60,16 +60,17 @@ const (
 
 // Queue is one in-order AQL compute queue.
 type Queue struct {
-	dev      *Device
-	id       uint32
-	desc     *Buffer
-	ring     *Buffer
-	eop      *Buffer
-	cwsr     *Buffer
-	doorbell *uint64
-	writeIdx uint64
-	wptr     *uint64
-	rptr     *uint64
+	scratchPerLane uint32
+	dev            *Device
+	id             uint32
+	desc           *Buffer
+	ring           *Buffer
+	eop            *Buffer
+	cwsr           *Buffer
+	doorbell       *uint64
+	writeIdx       uint64
+	wptr           *uint64
+	rptr           *uint64
 
 	kernargs *Buffer
 	kernOff  uint64
@@ -95,6 +96,12 @@ func (d *Device) debugMemorySize() uint64 {
 // NewQueue creates an AQL queue. KFD validates the exact size of each of these
 // mappings against the topology, so none may be padded.
 func (d *Device) NewQueue() (*Queue, error) {
+	return d.NewQueueWithScratch(0)
+}
+
+// NewQueueWithScratch reserves private segment backing for gfx906 wave64 kernels.
+// The gfx9 CP reads these fields from amd_queue_t at dispatch time.
+func (d *Device) NewQueueWithScratch(privateBytes uint32) (*Queue, error) {
 	q := &Queue{dev: d}
 	var err error
 	if q.desc, err = d.Alloc(pageSize, GTT); err != nil {
@@ -136,6 +143,31 @@ func (d *Device) NewQueue() (*Queue, error) {
 	*(*uint32)(unsafe.Pointer(base + offMaxWave)) = uint32(d.Props["max_waves_per_simd"]*d.Props["simd_per_cu"]) - 1
 	*(*uint32)(unsafe.Pointer(base + offReadFieldBase)) = offReadDispatch
 	*(*uint32)(unsafe.Pointer(base + offProperties)) = 1 << 1 // is_ptr64
+
+	if privateBytes > 0 {
+		cu := d.Props["simd_count"] / d.Props["simd_per_cu"]
+		waves := cu * d.Props["max_slots_scratch_cu"]
+		waveKiB := (uint64(privateBytes)*64 + 1023) / 1024
+		size := waveKiB * 1024 * waves
+		if waves == 0 || waves > 4095 || waveKiB > 8191 || size > 0xffffffff {
+			return nil, fmt.Errorf("unsupported gfx906 scratch geometry (%d waves, %d KiB/wave)", waves, waveKiB)
+		}
+		scratch, err := d.Alloc(size, VRAM)
+		if err != nil {
+			return nil, err
+		}
+		q.scratchPerLane = uint32(waveKiB * 16)
+		words := (*[48]uint32)(q.desc.Ptr())
+		words[140/4] = uint32(waves | waveKiB<<12)
+		words[144/4] = uint32(scratch.VA)
+		words[148/4] = uint32(scratch.VA>>32) | 1<<31
+		words[152/4] = uint32(size)
+		// SQ_BUF_RSRC_WORD3: XYZW, UINT32, 4-byte elements, 64 lanes, add TID.
+		words[156/4] = 4 | 5<<3 | 6<<6 | 7<<9 | 4<<12 | 4<<15 | 1<<19 | 3<<21 | 1<<23
+		*(*uint64)(unsafe.Pointer(base + 160)) = scratch.VA
+		*(*uint64)(unsafe.Pointer(base + 168)) = size
+		words[176/4] = q.scratchPerLane
+	}
 
 	// The ring must not contain a valid packet before the CP starts reading it.
 	ring := unsafe.Slice((*uint32)(q.ring.Ptr()), ringPackets*packetBytes/4)
@@ -219,6 +251,9 @@ func (q *Queue) allocKernarg(n uint64) (uint64, unsafe.Pointer) {
 // Submit enqueues the dispatch in order (barrier bit set) and rings the doorbell.
 func (q *Queue) Submit(c *Dispatch) {
 	k := c.Kernel
+	if k.PrivateSize > q.scratchPerLane {
+		panic(fmt.Sprintf("kernel %s requires %d private bytes per lane, queue has %d", k.Name, k.PrivateSize, q.scratchPerLane))
+	}
 	block := c.Block
 	grid := c.Grid
 	for i := range grid {
@@ -290,7 +325,12 @@ func (q *Queue) SubmitBarrier(s *Signal, release FenceScope) {
 // GPU surfaces as an error. Decode steps stay inside the spin: a sleep overshoots by tens
 // of microseconds, which is visible at thousands of tokens per second of budget.
 func (q *Queue) Wait(s *Signal, timeout time.Duration) error {
-	const spinFor = 20 * time.Millisecond
+	return q.WaitWithSpin(s, timeout, 20*time.Millisecond)
+}
+
+// WaitWithSpin keeps the worker polling for the known duration of its short
+// GPU steps. Longer prefills still yield the CPU once that interval expires.
+func (q *Queue) WaitWithSpin(s *Signal, timeout, spinFor time.Duration) error {
 	start := time.Now()
 	for {
 		for i := 0; i < 1024; i++ {

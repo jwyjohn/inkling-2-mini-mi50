@@ -1,0 +1,67 @@
+# Inkling-2-Mini on one MI50
+
+The `inkling-2-mini` branch provides a second Go executable. It uses the project's KFD driver, tokenizer and OpenAI HTTP server. One AQL queue runs Inkling's W8A8 target, compact prefill, single-token decode, FP16 DFlash2 proposer and two- to eight-row verifier. The Go service performs prefix matching and owns the target KV, convolution state, captured features and draft KV. Greedy requests use speculative decoding. Requests requiring sampling, penalties or logprobs use full target logits.
+
+## Build and serve
+
+Build on Linux/amd64 with the Go version in `go.mod`.
+
+```bash
+./build.sh inkling-2-mini
+./dist/inkling-2-mini -model /path/to/inkling-kfd-pack -listen 127.0.0.1:8000
+```
+
+The exported pack contains the target and drafter. Mount the whole directory read-only. The serving container is a static Go binary in a scratch image and needs access to the host's MI50 devices.
+
+```bash
+docker build -f cmd/inkling-2-mini/Dockerfile -t inkling-2-mini:kfd dist
+docker run --rm --device /dev/kfd --device /dev/dri \
+  --mount "type=bind,src=/path/to/inkling-kfd-pack,dst=/models/inkling-2-mini,readonly" \
+  -p 127.0.0.1:8000:8000 inkling-2-mini:kfd
+```
+
+```bash
+curl -sS http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"thinkingmachines/Inkling-2-Mini","messages":[{"role":"user","content":"What is 13 + 29?"}],"temperature":0,"chat_template_kwargs":{"reasoning_effort":"none"},"max_tokens":96}'
+```
+
+Text chat supports system, user and assistant messages, reasoning, and streaming. Send prior messages again on subsequent turns. The `usage.prompt_tokens_details.cached_tokens` field counts reused input positions. An exact prompt can also reuse its saved last-row output. A different `cache_salt` starts a separate history. The cache holds one session at a time. The HTTP service also exposes completions, tokenize, detokenize, models and reset_prefix_cache. Chat tools and multimodal inputs are outside this backend's interface.
+
+## Prepare the mounted directory once
+
+The exporter accepts the existing `mi50-channel-output` directory (including `verify-projections.pack`) and the matching `Inkling-2-Mini-DFlash2` snapshot. The default plan supports 131,328 total positions and 8,192 tokens per prefill chunk. Reserve about 27 GiB for the new pack and run the one-time conversion with the MI50 free.
+
+```bash
+tools/inkling/export.sh /path/to/mi50-channel-output /path/to/Inkling-2-Mini-DFlash2 /path/to/inkling-kfd-pack
+```
+
+The helper uses the local `local/inkling-2-mini-mi50:w8a8` release image and checks its two HIP libraries. It runs this branch's offline planner with those libraries. The planner applies the target's device layouts, converts the draft checkpoint to FP16, and writes instruction streams, tensor offsets and relocations. The Go loader uploads them and binds the addresses for its own GPU process. Only the exporter needs ROCm, PyTorch and Python.
+
+Alternatively, in the gfx906 development environment with hipcc, roc-obj tools, ROCm PyTorch, NumPy and safetensors installed, build the planner libraries and run it directly:
+
+```bash
+kernels/inkling/build.sh
+python3 tools/inkling/export.py --model /path/to/mi50-channel-output \
+  --draft /path/to/Inkling-2-Mini-DFlash2 --out /path/to/inkling-kfd-pack
+```
+
+## Kernel provenance
+
+The target and prefill code objects are extracted from the existing Inkling W8A8 release at source revision `d3705875b7dbeab62b5b202725b9f564110f7485`. The HIP and header files under `kernels/inkling` match that revision. The offline planner defaults to the FP16 drafter and channel-scaled target weights used for the release measurements.
+
+| Embedded gfx906 ELF | SHA-256 |
+| --- | --- |
+| libinkling.co | `0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0` |
+| libinkling_prefill.co | `ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b` |
+
+## Migration check
+
+On a 32 GiB MI50, MATH-500 question 133 was submitted through the native chat endpoint followed by a second question in the same conversation. Both rendered input token sequences and all 152 and 144 generated token IDs respectively matched the saved HIP-service responses. The target accepted 120 of the 214 draft tokens verified on the cold turn. Rates below use uncached prompt tokens divided by prefill time and generated tokens after the first divided by decode time.
+
+| Turn | Input | Cached | Prefill tok/s | Decode tok/s | Answer |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Cold | 8,192 | 0 | 2,247.34 | 118.62 | 120° |
+| Follow-up | 8,229 | 8,192 | 269.05 (37 new tokens) | 146.74 | 60° |
+
+The recorded HIP cold baseline on the same prompt was 2,175.66 prefill and 118.11 decode tok/s. These are single-conversation measurements. Native throughput at 32K and 128K has not been measured.

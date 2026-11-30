@@ -2,6 +2,8 @@
 
 # lfm3-1.7b-mi50
 
+本分支也支持 Inkling-2-Mini。独立的 Go/KFD 程序直接运行单流 DFlash2，并从挂载目录读取权重。[构建、启动与验收结果](docs/INKLING.md)
+
 用 Go 实现的 [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) 单流推理，运行在 AMD Radeon Instinct MI50（gfx906）上。
 
 产物是一个静态 ELF 文件，里面包含量化权重、分词器和全部 GPU 内核，并提供 OpenAI 兼容的 HTTP 接口。运行时不需要 Python、ROCm 或 libc，只需要内核自带的 amdgpu/KFD 驱动。

@@ -1,0 +1,308 @@
+// Package inkling launches the Inkling-2-Mini release code objects on one MI50 AQL queue.
+package inkling
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+	"unsafe"
+
+	"lfm3-1.7b-mi50/internal/kfd"
+	"lfm3-1.7b-mi50/kernels"
+)
+
+const hidden = 2304
+const vocab = 200058
+const featureRows = 2056
+
+type allocation struct {
+	Name string
+	Size uint64
+	File *int64
+}
+type plan struct {
+	Version, Context, Chunk, Mask int
+	Buffers                       []allocation
+	Slots                         map[string][2]uint64
+	Fixups                        [][4]uint64
+	Programs                      map[string]int
+	PrefillGrid                   int `json:"prefill_grid"`
+	HistoryCount                  int `json:"history_count"`
+	DraftGrid                     int `json:"draft_grid"`
+	ContextGrid                   int `json:"context_grid"`
+	Softcap                       float32
+}
+
+type Engine struct {
+	p                                                   plan
+	q                                                   *kfd.Queue
+	kernels                                             map[string]*kfd.Kernel
+	slots                                               map[string]uint64
+	buffers                                             []*kfd.Buffer
+	signal                                              *kfd.Signal
+	metadata, deviceMetadata, out, stage, edges, winner *kfd.Buffer
+	bank                                                int
+	scores                                              bool
+	cache                                               session
+}
+
+func Open(dir string) (*Engine, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "plan.json"))
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{slots: make(map[string]uint64), kernels: make(map[string]*kfd.Kernel)}
+	if err = json.Unmarshal(raw, &e.p); err != nil {
+		return nil, err
+	}
+	p := &e.p
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	d, err := kfd.Open()
+	if err != nil {
+		return nil, err
+	}
+	if d.Props["simd_per_cu"] == 0 || d.Props["simd_count"]/d.Props["simd_per_cu"] != 60 {
+		return nil, fmt.Errorf("resident kernels require 60 gfx906 CUs")
+	}
+	target, err := d.LoadCodeObject(kernels.Inkling)
+	if err != nil {
+		return nil, err
+	}
+	pre, err := d.LoadCodeObject(kernels.InklingPrefill)
+	if err != nil {
+		return nil, err
+	}
+	ops, err := d.LoadCodeObject(kernels.Ops)
+	if err != nil {
+		return nil, err
+	}
+	symbols := map[string]string{"decode": "engineILb1ELi0ELb1ELb0ELb1ELb1", "full": "engineILb0ELi0ELb0ELb0ELb0ELb0", "prefill": "engineILb0ELi0ELb0ELb1", "blit": "blit"}
+	for n := 1; n <= 8; n++ {
+		if n == 1 {
+			symbols["short1"] = "engineILb1ELi0ELb1ELb0ELb0ELb0"
+		} else {
+			symbols[fmt.Sprintf("short%d", n)] = fmt.Sprintf("engineILb0ELi%dELb1ELb0ELb0ELb0", n)
+		}
+	}
+	for k, v := range draftSymbols() {
+		symbols[k] = v
+	}
+	var scratch uint32
+	for name, sym := range symbols {
+		prog := target
+		if name == "prefill" {
+			prog = pre
+		}
+		if name == "blit" {
+			prog = ops
+		}
+		k, err := prog.KernelWithScratch(sym)
+		if err != nil {
+			return nil, err
+		}
+		e.kernels[name] = k
+		scratch = max(scratch, k.PrivateSize)
+	}
+	e.q, err = d.NewQueueWithScratch(scratch)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			e.Close()
+		}
+	}()
+	e.signal = e.q.NewSignal()
+	alloc := func(dst **kfd.Buffer, n uint64, kind kfd.Kind) error {
+		b, err := d.Alloc(n, kind)
+		*dst = b
+		return err
+	}
+	for _, a := range []struct {
+		b **kfd.Buffer
+		n uint64
+		k kfd.Kind
+	}{{&e.stage, 16 << 20, kfd.GTT}, {&e.metadata, uint64(p.Chunk)*12 + 32, kfd.GTT}, {&e.deviceMetadata, uint64(p.Chunk)*12 + 32, kfd.VRAM}, {&e.out, max(uint64(p.Chunk*hidden), uint64(8*(vocab+hidden+1))) * 4, kfd.VRAM}, {&e.edges, 7 * 16 * 4, kfd.GTT}} {
+		if err := alloc(a.b, a.n, a.k); err != nil {
+			return nil, err
+		}
+	}
+	for i, a := range p.Buffers {
+		if a.Size == 0 {
+			return nil, fmt.Errorf("empty buffer %d", i)
+		}
+		kind := kfd.VRAM
+		if i == int(p.Slots["winner"][0]) {
+			kind = kfd.GTT
+		}
+		b, err := d.Alloc(a.Size, kind)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", a.Name, err)
+		}
+		e.buffers = append(e.buffers, b)
+		if kind == kfd.GTT {
+			e.winner = b
+		}
+	}
+	for name, r := range p.Slots {
+		if r[0] >= uint64(len(p.Buffers)) || r[1] >= p.Buffers[r[0]].Size {
+			return nil, fmt.Errorf("invalid slot %s", name)
+		}
+		e.slots[name] = e.buffers[r[0]].VA + r[1]
+	}
+	patches := map[uint64][][2]uint64{}
+	for _, r := range p.Fixups {
+		if r[0] >= uint64(len(p.Buffers)) || r[2] >= uint64(len(p.Buffers)) || p.Buffers[r[0]].Size < 8 || r[1] > p.Buffers[r[0]].Size-8 || r[1]%8 != 0 || r[3] >= p.Buffers[r[2]].Size {
+			return nil, fmt.Errorf("bad program relocation")
+		}
+		patches[r[0]] = append(patches[r[0]], [2]uint64{r[1], e.buffers[r[2]].VA + r[3]})
+	}
+	f, err := os.Open(filepath.Join(dir, "tensors.bin"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	for i, a := range p.Buffers {
+		if a.File == nil {
+			continue
+		}
+		if *a.File < 0 {
+			return nil, fmt.Errorf("invalid offset for %s", a.Name)
+		}
+		for at := uint64(0); at < a.Size; {
+			n := min(e.stage.Size, a.Size-at)
+			b := e.stage.Bytes()[:n]
+			if _, err = io.ReadFull(io.NewSectionReader(f, *a.File+int64(at), int64(n)), b); err != nil {
+				return nil, fmt.Errorf("%s: %w", a.Name, err)
+			}
+			for _, fix := range patches[uint64(i)] {
+				if fix[0] >= at && fix[0] < at+n {
+					binary.LittleEndian.PutUint64(b[fix[0]-at:], fix[1])
+				}
+			}
+			e.copy(e.stage.VA, e.buffers[i].VA+at, n)
+			if err = e.wait(); err != nil {
+				return nil, err
+			}
+			at += n
+		}
+	}
+	// Only dispatch barriers require initialization. Model tensors are produced by
+	// the first prompt before use. Never depend on the initial contents of VRAM.
+	clear(e.stage.Bytes()[:4096])
+	for name, size := range map[string]uint64{"decode_flags": 480, "prefill_counter": 8, "draft.context_counter": 8, "draft.selector_counter": 4} {
+		e.copy(e.stage.VA, e.slots[name], size)
+	}
+	if err = e.wait(); err != nil {
+		return nil, err
+	}
+	ok = true
+	return e, nil
+}
+
+func (e *Engine) Close() error { return e.q.Destroy() }
+func (e *Engine) Context() int { return e.p.Context }
+func (e *Engine) wait() error {
+	e.signal.Reset()
+	e.q.SubmitBarrier(e.signal, kfd.ScopeAgent)
+	// The release verifier takes 22–55 ms across its supported contexts.
+	// Sleeping after 20 ms can delay every verified block by a scheduler tick.
+	return e.q.WaitWithSpin(e.signal, 2*time.Minute, 60*time.Millisecond)
+}
+func (e *Engine) dispatch(name string, x, y, block int, args unsafe.Pointer, size uintptr) {
+	e.q.Submit(&kfd.Dispatch{Kernel: e.kernels[name], Grid: [3]uint32{uint32(x * block), uint32(y), 1}, Block: [3]uint16{uint16(block), 1, 1}, Args: args, ArgSize: size, Acquire: kfd.ScopeAgent, Release: kfd.ScopeAgent})
+}
+func (e *Engine) copy(src, dst, n uint64) {
+	if n == 0 {
+		return
+	}
+	a := [3]uint64{src, dst, n}
+	e.dispatch("blit", int((n+4095)/4096), 1, 256, unsafe.Pointer(&a), 24)
+}
+
+type targetArgs struct {
+	Program                                                               uint64
+	Count, Rows                                                           int32
+	IDs, Positions, Output, Barrier, Trace, Next, Head, Winners, Selected uint64
+}
+
+func (e *Engine) target(prog string, ids []int32, start int, history bool) (int32, error) {
+	n := len(ids)
+	// Keep the IDs and positions read throughout the resident grid in local VRAM.
+	posOffset := uint64((n*4 + 15) &^ 15)
+	copy(unsafe.Slice((*int32)(e.metadata.Ptr()), n), ids)
+	positions := unsafe.Slice((*int64)(unsafe.Add(e.metadata.Ptr(), posOffset)), n)
+	for i := range positions {
+		positions[i] = int64(start + i)
+	}
+	e.copy(e.metadata.VA, e.deviceMetadata.VA, posOffset+uint64(n*8))
+	a := targetArgs{Program: e.slots[prog], Count: int32(e.p.Programs[prog]), Rows: int32(n), IDs: e.deviceMetadata.VA, Positions: e.deviceMetadata.VA + posOffset, Output: e.out.VA}
+	name, groups := "full", 60
+	if prog == "main" && n >= 32 {
+		name, groups = "prefill", e.p.PrefillGrid
+		a.Barrier = e.slots["prefill_counter"]
+		if history {
+			a.Count = int32(e.p.HistoryCount)
+			a.Output = 0
+		} else {
+			a.Head = e.slots["decode"] + uint64(e.p.Programs["decode"]-1)*96
+			a.Winners = e.slots["prefill_winners"]
+		}
+	} else if n <= 8 {
+		name = fmt.Sprintf("short%d", n)
+		if prog == "greedy" || prog == "decode" {
+			name = "decode"
+		}
+		a.Barrier = e.slots["decode_flags"] + uint64(e.bank*240)
+		e.bank ^= 1
+		a.Next = e.slots["decode_flags"] + uint64(e.bank*240)
+		if prog == "block_verify" {
+			a.Selected = e.winner.VA
+		}
+	} else {
+		clear(e.stage.Bytes()[:8])
+		e.copy(e.stage.VA, e.slots["barrier"], 8)
+		a.Barrier = e.slots["barrier"]
+	}
+	e.dispatch(name, groups, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
+	if err := e.wait(); err != nil {
+		return 0, err
+	}
+	if history || prog == "block_verify" {
+		return 0, nil
+	}
+	if prog == "main" && n >= 32 || prog == "greedy" || prog == "decode" {
+		if e.scores {
+			e.copy(e.out.VA+hidden*4, e.stage.VA, vocab*4)
+			if err := e.wait(); err != nil {
+				return 0, err
+			}
+		}
+		return *(*int32)(e.winner.Ptr()), nil
+	}
+	// The small prefill returns hidden rows. Apply the release language-model
+	// head only to its last row, then transfer the logits for greedy selection.
+	h := e.out.VA + uint64((n-1)*hidden*4)
+	b := targetArgs{Program: e.slots["lm"], Count: int32(e.p.Programs["lm"]), Rows: 1, IDs: h, Output: e.stage.VA, Barrier: e.slots["decode_flags"] + uint64(e.bank*240)}
+	e.bank ^= 1
+	b.Next = e.slots["decode_flags"] + uint64(e.bank*240)
+	e.dispatch("short1", 60, 1, 256, unsafe.Pointer(&b), unsafe.Sizeof(b))
+	if err := e.wait(); err != nil {
+		return 0, err
+	}
+	scores := unsafe.Slice((*float32)(e.stage.Ptr()), vocab)
+	best := 0
+	for i, s := range scores {
+		if s > scores[best] {
+			best = i
+		}
+	}
+	return int32(best), nil
+}

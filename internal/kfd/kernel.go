@@ -137,6 +137,16 @@ func (d *Device) LoadCodeObject(image []byte) (*Program, error) {
 // Kernel finds a kernel by a unique substring of its symbol, so callers need not spell
 // C++ mangled names.
 func (p *Program) Kernel(name string) (*Kernel, error) {
+	k, err := p.KernelWithScratch(name)
+	if err == nil && k.PrivateSize != 0 {
+		return nil, fmt.Errorf("kernel %s needs a queue with %d private bytes per lane", k.Name, k.PrivateSize)
+	}
+	return k, err
+}
+
+// KernelWithScratch also resolves kernels with a private segment. Size the queue
+// from the largest PrivateSize of all kernels that will share it.
+func (p *Program) KernelWithScratch(name string) (*Kernel, error) {
 	var found *Kernel
 	for n, k := range p.kernels {
 		if strings.Contains(n, name) {
@@ -148,9 +158,6 @@ func (p *Program) Kernel(name string) (*Kernel, error) {
 	}
 	if found == nil {
 		return nil, fmt.Errorf("kernel %q not found", name)
-	}
-	if found.PrivateSize != 0 {
-		return nil, fmt.Errorf("kernel %s needs scratch memory, which this driver does not provide", found.Name)
 	}
 	return found, nil
 }

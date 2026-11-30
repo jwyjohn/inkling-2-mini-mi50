@@ -17,3 +17,8 @@ payload.bin
 .vscode/
 *.swp
 .DS_Store
+
+# Offline Inkling pack and planner libraries.
+tensors.bin
+/tools/inkling/inkling/*.so
+__pycache__/

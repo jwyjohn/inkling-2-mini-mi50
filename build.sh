@@ -8,8 +8,14 @@
 # toolchain: the GPU kernels are committed as compiled code objects, and kernels/build.sh
 # rebuilds them after a .hip change.
 set -euo pipefail
+if [[ $# == 1 && $1 == inkling-2-mini ]]; then
+  cd "$(dirname "$0")"
+  mkdir -p dist
+  CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/inkling-2-mini ./cmd/inkling-2-mini
+  exit
+fi
 if [ $# -ne 2 ]; then
-  echo "usage: $0 <LFM3-1.7B snapshot directory> <DSpark drafter directory>" >&2
+  echo "usage: $0 inkling-2-mini | $0 <LFM3-1.7B snapshot directory> <DSpark drafter directory>" >&2
   exit 2
 fi
 model=$(cd "$1" && pwd)

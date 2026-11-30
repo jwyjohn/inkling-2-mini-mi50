@@ -1,0 +1,172 @@
+package inkling
+
+import "math"
+
+type edgeKey struct {
+	suffix               bool
+	position, confidence int
+}
+type evidence struct{ hits, count int }
+type policy struct {
+	costs                     [8]float64
+	short                     bool
+	bins                      map[edgeKey]evidence
+	previous                  []edgeKey
+	bonus                     *edgeKey
+	bonusID                   int32
+	fresh                     bool
+	samples                   int
+	tokens, variance, seconds float64
+}
+
+func newPolicy(anchor int) *policy {
+	short := [8]float64{.0135, .0222, .0254, .0276, .0320, .0345, .0371, .0386}
+	long := [8]float64{.0166, .0352, .0382, .0403, .0492, .0515, .0536, .0551}
+	fraction := min(1., max(0., float64(anchor-8192)/(131072-8192)))
+	p := &policy{short: anchor <= 8192, bins: map[edgeKey]evidence{}}
+	for i, v := range short {
+		p.costs[i] = v + fraction*(long[i]-v)
+	}
+	return p
+}
+func (p *policy) observe(accepted int, bonus int32) {
+	if p.fresh {
+		p.samples++
+		weight := 1 / float64(min(p.samples, 24))
+		reward := float64(accepted + 1)
+		delta := reward - p.tokens
+		p.tokens += weight * delta
+		p.variance += weight * (delta*(reward-p.tokens) - p.variance)
+		p.seconds += weight * (p.costs[len(p.previous)] + .0048 + .0015 - p.seconds)
+	}
+	record := func(k edgeKey, match bool) {
+		v := p.bins[k]
+		v.count++
+		if match {
+			v.hits++
+		}
+		p.bins[k] = v
+	}
+	for i, k := range p.previous[:min(accepted+1, len(p.previous))] {
+		record(k, i < accepted)
+	}
+	if accepted == len(p.previous) && p.bonus != nil {
+		record(*p.bonus, p.bonusID == bonus)
+	}
+}
+func (p *policy) best(conf []float64, suffix bool, offset int) (int, float64, []edgeKey) {
+	fixed := .0015 + .0001
+	if !suffix && offset == 0 {
+		fixed = .0015 + .0048
+	}
+	best, rate := 0, 1/(p.costs[0]+fixed)
+	expected, survival := 1., 1.
+	keys := make([]edgeKey, len(conf))
+	for i, c := range conf {
+		k := edgeKey{suffix, min((offset+i)/2, 3), min(int(c*8), 7)}
+		keys[i] = k
+		v := p.bins[k]
+		survival *= (4*c + float64(v.hits)) / (4 + float64(v.count))
+		expected += survival
+		next := expected / (p.costs[i+1] + fixed)
+		if next >= rate {
+			best, rate = i+1, next
+		}
+	}
+	return best, rate, keys
+}
+func (p *policy) refresh(conf []float64, offset int) bool {
+	if p.samples < 8 || offset == 0 {
+		return false
+	}
+	_, rate, _ := p.best(conf, false, offset)
+	return rate*p.seconds < p.tokens-2*math.Sqrt(max(0, p.variance)/float64(min(24, p.samples)))
+}
+func (p *policy) choose(path []int32, conf []float64, suffix bool, off int, fresh bool) []int32 {
+	n, _, keys := p.best(conf, suffix, off)
+	if p.short && !suffix && off == 0 && n > 0 {
+		n = len(path)
+	}
+	p.previous, p.fresh, p.bonus = keys[:n], fresh, nil
+	if n < len(path) {
+		p.bonus = &keys[n]
+		p.bonusID = path[n]
+	}
+	return path[:n]
+}
+
+// Prefer the longest repeated suffix with a 75% consensus continuation.
+func continuation(history []int32, limit int) ([]int32, []float64) {
+	n := len(history)
+	if n < 8 {
+		return nil, nil
+	}
+	var ends []int
+	longest := 3
+	for end := 3; end < n-1; end++ {
+		if history[end] != history[n-1] {
+			continue
+		}
+		l := 1
+		for l < min(32, end+1, n-1) && history[end-l] == history[n-1-l] {
+			l++
+		}
+		if l < 4 || l < longest {
+			continue
+		}
+		if l > longest {
+			longest = l
+			ends = ends[:0]
+		}
+		ends = append(ends, end)
+	}
+	if longest < 6 && len(ends) < 2 {
+		return nil, nil
+	}
+	var path []int32
+	var conf []float64
+	for step := 1; step <= min(limit, longest); step++ {
+		counts := map[int32]int{}
+		total, votes := 0, 0
+		var best int32
+		for _, end := range ends {
+			if end+step >= n {
+				continue
+			}
+			id := history[end+step]
+			counts[id]++
+			total++
+			if counts[id] > votes {
+				best, votes = id, counts[id]
+			}
+		}
+		if votes == 0 || 4*votes < 3*total {
+			break
+		}
+		support := float64(longest - step + votes)
+		path = append(path, best)
+		conf = append(conf, support/(support+2)*float64(votes)/float64(total))
+		dst := ends[:0]
+		for _, end := range ends {
+			if end+step < n && history[end+step] == best {
+				dst = append(dst, end)
+			}
+		}
+		ends = dst
+	}
+	return path, conf
+}
+
+type table [7][16]uint32
+
+func (t *table) path(off, rank, limit int) ([]int32, []float64) {
+	var ids []int32
+	var prob []float64
+	for i := off; i < min(7, off+limit); i++ {
+		edge := t[i][rank]
+		prob = append(prob, float64(edge>>22)/255)
+		rank = int(edge & 15)
+		ids = append(ids, int32(t[i][rank]>>4&0x3ffff))
+	}
+	return ids, prob
+}

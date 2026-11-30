@@ -128,6 +128,7 @@ type mergeRule struct {
 
 // Tokenizer encodes and decodes. It is safe for concurrent use after Load.
 type Tokenizer struct {
+	inkling bool
 	tokens  [][]byte
 	flags   []byte
 	whole   map[string]int32
@@ -390,7 +391,12 @@ func (t *Tokenizer) bpe(piece string, out []int32) []int32 {
 func (t *Tokenizer) encodePlain(s string, out []int32) []int32 {
 	s = strings.ToValidUTF8(s, "�")
 	for i := 0; i < len(s); {
-		e := splitEnd(s, i)
+		var e int
+		if t.inkling {
+			e = i + inklingSplit(s[i:])
+		} else {
+			e = splitEnd(s, i)
+		}
 		out = t.bpe(s[i:e], out)
 		i = e
 	}
