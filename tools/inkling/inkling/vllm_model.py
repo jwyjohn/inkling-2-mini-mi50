@@ -187,11 +187,13 @@ class InklingMI50ForCausalLM(nn.Module):
         self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None,
         inkling_verify=False, inkling_sample_prefill=False, inkling_sequence_start=None,
         inkling_history_only=False, inkling_winner_only=False, inkling_prompt_remaining=0,
-        inkling_replay_prompt=False,
+        inkling_replay_prompt=False, inkling_read_checkpoint=None,
     ):
         if inputs_embeds is not None or input_ids is None:
             raise ValueError("Inkling MI50 requires token IDs")
         self._decode_logits = None
+        if inkling_read_checkpoint is not None:
+            return self.prompt_checkpoint.replay_hidden(inkling_winner_only, read_at=inkling_read_checkpoint)
         if inkling_replay_prompt:
             self.engine._track_feature_sequence(positions, inkling_sequence_start)
             return self.prompt_checkpoint.replay_hidden(inkling_winner_only)

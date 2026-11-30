@@ -18,14 +18,56 @@ def checkpoint():
 
 
 def request(ids, salt="chat"):
-    return SimpleNamespace(request_id="r", prompt_token_ids=ids, cache_salt=salt,
-                           sampling_params=SimpleNamespace(prompt_logprobs=None),
+    return SimpleNamespace(request_id="r", prompt_token_ids=ids, num_prompt_tokens=len(ids), cache_salt=salt,
+                           sampling_params=SimpleNamespace(prompt_logprobs=None, max_tokens=1),
                            skip_reading_prefix_cache=False, resumable=False,
                            prompt_embeds=None, has_encoder_inputs=False,
                            lora_request=None, num_preemptions=0)
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_one_token_read_keeps_both_outputs_and_the_live_continuation(self):
+        p = checkpoint()
+        hidden = torch.tensor([[0.5]])
+        hidden._inkling_block_logits = torch.tensor([[2., 3.]])
+        p.save(16, hidden, 15)
+        p.begin(16, 24, 23)
+        p.live.fill_(2)
+        p.save(24, hidden + 1, 23)
+        p.live.fill_(3)
+        history = p.draft_history
+
+        s = SessionPrefix(8)
+        s.tokens, s.salt = list(range(30)), "chat"
+        s.prompt_end, s.prompt_written_end, s.written_end = 24, 34, 34
+        s.parent_end, s.parent_written_end = 16, 16
+        for length in (16, 24):
+            req = request(s.tokens[:length])
+            self.assertTrue(s.admit(req, s.match(req)))
+            s.finish(req)
+            output = p.replay_hidden(False, read_at=(length, length - 1))
+            self.assertEqual(output.item(), 0.5 if length == 16 else 1.5)
+            if length == 16:
+                output._inkling_block_logits.zero_()
+                again = p.replay_hidden(False, read_at=(length, 15))
+                self.assertEqual(again._inkling_block_logits.tolist(), [[2., 3.]])
+        self.assertEqual(s.match(request(list(range(32)))), 30)
+        self.assertEqual((p.length, p.parent_length, p.live.item()), (24, 16, 3))
+        self.assertIs(p.draft_history, history)
+
+    def test_single_token_prompt_read_requires_a_cache_match_even_at_start_zero(self):
+        s = SessionPrefix(8)
+        s.tokens, s.salt, s.prompt_end = [4, 5], "chat", 1
+        req = request([4])
+        self.assertTrue(s.admit(req, 0))
+        req.cache_salt = "other"
+        self.assertFalse(s.admit(req, 0))
+        self.assertEqual(s.tokens, [])
+        s.tokens, s.prompt_end = [4, 5], 1
+        req.prompt_token_ids = None
+        req.prompt_embeds = object()
+        self.assertFalse(s.admit(req, 0))
+
     def test_history_only_boundary_needs_a_full_replacement_suffix(self):
         p = checkpoint()
         empty = torch.empty(0, 1)

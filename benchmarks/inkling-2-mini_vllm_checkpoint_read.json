@@ -1,0 +1,191 @@
+{
+  "previous_commit": "0f6e1481a9ea7096adc46d2fa20e055d9ef194f4",
+  "previous_image": "sha256:0decaa9300a34a8f0b710b71e72a8d65bf5d65b9de8ab532647a80bef662de37",
+  "image": "sha256:9c5d7e17d6042efabfe51ddb59d5538555bdaf9f0ac0c4fa3ecc0bc5447cd666",
+  "measured_image": "sha256:451057d5477fb68ed21dfbaadd84483b7e879cc70dd91a28d29f1dd7015bfb26",
+  "released_edge_case": {
+    "cold_tokens": [
+      198,
+      28,
+      68014
+    ],
+    "read_token": 198,
+    "extension_token": 68014,
+    "vllm_cached_tokens": [
+      0,
+      0,
+      3
+    ]
+  },
+  "measured_image_difference": "After the paired run, added an explicit missing token IDs guard and allowed reading the saved prompt output beyond its rewind window. The released image passed CPU state/score tests and served the single-token boundary control.",
+  "archive_sha256": "9329782da9a9012487bd68b782450e4b8cf85636430b1e734ec90095222a95ff",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One 8K MATH-500 #133 conversation on each vLLM image with identical cache salt, mounted target/draft, MI50 and temperature zero. Generate the original answer, request one token with top-three scores from the same prompt, then send the full assistant reasoning and final answer in the follow-up asking for the smallest angle. Read one scored token from the parent and then one from the follow-up. The follow-up requests top-three scores. The first score request and first multi-token scored request in each process include first-use costs. Prefill rates use uncached prompt tokens, decode excludes the first output token. One observation per stage. The baseline cold wall time was not captured. Its engine timings are the counters after the sole completed cold request.",
+  "output_comparison": "All five sequences matched each other across builds and matched the native reference token IDs. The first and follow-up answers were 120 and 60 degrees. The parent read returned identical scores before and after the follow-up. In the candidate the final child read also returned the first distribution of the earlier follow-up exactly.",
+  "followup_scores_previous_geometry": {
+    "rows": 58,
+    "identical_chosen_ids": 58,
+    "identical_ordered_top3": 42,
+    "max_chosen_logprob_difference": 0.24420219659805298,
+    "identical_api_logprobs": false
+  },
+  "followup_scores_same_geometry": {
+    "reference": "Earlier vLLM request without the intervening read, 8343 hits and 26 new tokens, image 24476ea3c40f (inkling-2-mini_vllm_greedy_logprobs.json)",
+    "rows": 58,
+    "identical_chosen_ids": 58,
+    "identical_ordered_top3": 58,
+    "max_chosen_logprob_difference": 0.0,
+    "identical_api_logprobs": true
+  },
+  "previous": {
+    "first": {
+      "prompt": 8192,
+      "cached": 0,
+      "generated": 152,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "wall_s": null,
+      "prefill_s": 3.769487,
+      "prefill_tps": 2173.24,
+      "decode_s": 1.214934,
+      "decode_tps": 124.29,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120,
+      "uncached_prompt_tokens": 8192
+    },
+    "current-read": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 1.271186,
+      "prefill_s": 0.95182,
+      "prefill_tps": 1.05,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 1
+    },
+    "followup": {
+      "prompt": 8369,
+      "cached": 8192,
+      "generated": 58,
+      "output_ids_sha256": "14359cbb69708b0a4510bd01136c1acf0155b9b096abaa41d5f316195329b3c6",
+      "wall_s": 1.430294,
+      "prefill_s": 0.201818,
+      "prefill_tps": 877.03,
+      "decode_s": 1.20064,
+      "decode_tps": 47.47,
+      "rounds": 13,
+      "proposed": 66,
+      "accepted": 44,
+      "uncached_prompt_tokens": 177
+    },
+    "parent-read": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 0.029194,
+      "prefill_s": 0.003734,
+      "prefill_tps": 267.82,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 1
+    },
+    "followup-read": {
+      "prompt": 8369,
+      "cached": 8192,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 0.225359,
+      "prefill_s": 0.200998,
+      "prefill_tps": 880.61,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 177
+    }
+  },
+  "current": {
+    "first": {
+      "prompt": 8192,
+      "cached": 0,
+      "generated": 152,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "wall_s": 5.012773,
+      "prefill_s": 3.774069,
+      "prefill_tps": 2170.6,
+      "decode_s": 1.209897,
+      "decode_tps": 124.8,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120,
+      "uncached_prompt_tokens": 8192
+    },
+    "current-read": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 1.252313,
+      "prefill_s": 0.904099,
+      "prefill_tps": 1.11,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 1
+    },
+    "followup": {
+      "prompt": 8369,
+      "cached": 8343,
+      "generated": 58,
+      "output_ids_sha256": "14359cbb69708b0a4510bd01136c1acf0155b9b096abaa41d5f316195329b3c6",
+      "wall_s": 1.270689,
+      "prefill_s": 0.134219,
+      "prefill_tps": 193.71,
+      "decode_s": 1.109524,
+      "decode_tps": 51.37,
+      "rounds": 12,
+      "proposed": 63,
+      "accepted": 44,
+      "uncached_prompt_tokens": 26
+    },
+    "parent-read": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 0.023004,
+      "prefill_s": 0.002593,
+      "prefill_tps": 385.7,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 1
+    },
+    "followup-read": {
+      "prompt": 8369,
+      "cached": 8368,
+      "generated": 1,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "wall_s": 0.022445,
+      "prefill_s": 0.002143,
+      "prefill_tps": 466.66,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "uncached_prompt_tokens": 1
+    }
+  }
+}

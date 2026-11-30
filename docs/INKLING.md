@@ -64,7 +64,7 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 
 | Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Measured vLLM image and results |
 | ---: | ---: | ---: | ---: | --- |
-| 8,192 | 152 | 2,167.01 | 124.13 | [24476ea3c40f](../benchmarks/inkling-2-mini_vllm_greedy_logprobs.json) |
+| 8,192 | 152 | 2,170.60 | 124.80 | [451057d5477f](../benchmarks/inkling-2-mini_vllm_checkpoint_read.json) |
 | 32,768 | 150 | 2,011.67 | 109.56 | [0decaa9300a3](../benchmarks/inkling-2-mini_vllm_chunk_checkpoint.json) |
 | 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
 
@@ -73,6 +73,10 @@ At 128K, emitting the 129 tokens following the first took 1.559 s. At 300 tok/s 
 On MATH-500 #133, the greedy vLLM verifier accepted 120 of 182 proposals over 31 rounds at 8K. Earlier vLLM scheduling verified 214 proposals for the same 120 accepts. The current cold request measured 2,145.45 prefill and 124.71 decode tok/s. The previous vLLM release measured 2,179.88 and 118.25 on the same input IDs. A follow-up hit 8,192 of 8,229 prompt tokens and reached 144.85 decode tok/s. Both turns returned all 152 and 144 reference output IDs respectively. Each rate is a single observation. [vLLM integration measurements](../benchmarks/inkling-2-mini_vllm_port.json)
 
 The vLLM worker saves the boundary before the final prompt chunk when the parent checkpoint buffers are available. It reports the saved length and required suffix to the scheduler. An edit can resume there if every token up to the boundary matches and the new suffix can rebuild the draft features that history-only prefill omitted.
+
+An exact request capped at one output token can read the current or parent prompt checkpoint. The worker gives the sampler a view of the saved hidden row and a copy of any saved vocabulary scores. Both checkpoints, the live KV and the DFlash2 history remain available to the next turn. vLLM reserves the last prompt position as a sampling row and reports the preceding positions as cache hits.
+
+In an 8K conversation, the client read the first token with top-three logprobs, then sent a follow-up containing the assistant's reasoning and visible answer. The follow-up reused 8,343 of 8,369 prompt tokens, up from 8,192. Prefill took 134.22 ms compared with 201.82 ms. All 58 output IDs agreed across builds. The ordered top three agreed at 42 of 58 positions with the previous build, which recomputed 177 prompt rows. Every reported score matched an earlier run that computed the same 26 rows. Reading the parent and then reading the follow-up's first token took 23.00 ms and 22.45 ms respectively. The previous build took 29.19 ms and 225.36 ms. [Checkpoint read measurements and score comparisons](../benchmarks/inkling-2-mini_vllm_checkpoint_read.json)
 
 For a 32,768-token MATH-500 prompt, changing “largest” to “smallest” left 32,752 common input tokens. The edited request reused 24,576 tokens and computed the final 8,192. Prefill took 4.902 s, down from 16.821 s, and end-to-end latency fell from 19.673 s to 7.759 s. Both builds returned the same 184 output tokens and identical top-three logprobs. Edited decode was 64.61 tok/s on both. [Paired vLLM edit measurements](../benchmarks/inkling-2-mini_vllm_chunk_checkpoint.json)
 

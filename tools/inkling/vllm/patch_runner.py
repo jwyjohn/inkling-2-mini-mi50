@@ -38,13 +38,20 @@ s = s.replace(old, "                        and self._inkling_prefix is None\n" 
 old = "                self.running.append(request)"
 assert s.count(old) == 1
 s = s.replace(old, old + """
-                if self._inkling_prefix is not None:
-                    self._inkling_prefix.admit(request, num_computed_tokens)""")
+                if self._inkling_prefix is not None and self._inkling_prefix.admit(request, num_computed_tokens):
+                    inkling_checkpoint_reader = request.request_id""")
+old = "        scheduled_new_reqs: list[Request] = []"
+assert s.count(old) == 1
+s = s.replace(old, "        inkling_checkpoint_reader = None\n" + old)
+old = "        scheduler_output = SchedulerOutput("
+assert s.count(old) == 1
+s = s.replace(old, old + "\n            inkling_checkpoint_reader=inkling_checkpoint_reader,")
 # Record the tentative end before vLLM subtracts rejected proposals. Those
 # writes determine which preceding convolution and feature rows are still live.
 old = "            request.num_computed_tokens += num_scheduled_token\n"
 assert s.count(old) == 1
-s = s.replace(old, old + """            if self._inkling_prefix is not None and self._inkling_prefix.rewind:
+s = s.replace(old, old + """            if (self._inkling_prefix is not None and self._inkling_prefix.rewind
+                    and self._inkling_prefix.owner == request.request_id):
                 self._inkling_prefix.record_write(request.num_computed_tokens)
 """)
 # Only advertise a chunk the worker actually saved. Its output tells the
@@ -65,6 +72,13 @@ s = s.replace(old, old + """
         if reset_successful and self._inkling_prefix is not None:
             self._inkling_prefix.clear()""")
 p.write_text(s)
+p = Path("/app/vllm/vllm/v1/core/sched/output.py")
+s = p.read_text()
+at = s.index("    @classmethod", s.index("class SchedulerOutput:"))
+p.write_text(s[:at] + """    # Single-token read from a resident Inkling prompt. It leaves live KV in place.
+    inkling_checkpoint_reader: str | None = None
+
+""" + s[at:])
 p = Path("/app/vllm/vllm/v1/outputs.py")
 s = p.read_text()
 at = s.index("    @staticmethod", s.index("class ModelRunnerOutput:"))
@@ -276,7 +290,13 @@ s = s.replace(old, """            checkpoint_length = 0
             if self._inkling_session_cache and num_reqs == 1:
                 begin = int(self.input_batch.num_computed_tokens_cpu[0])
                 prompt_len = int(self.input_batch.num_prompt_tokens[0])
-                if (scheduler_output.scheduled_new_reqs
+                read_only = scheduler_output.inkling_checkpoint_reader == self.input_batch.req_ids[0]
+                if read_only:
+                    if begin != prompt_len - 1 or num_tokens_unpadded != 1 or spec_decode_metadata is not None:
+                        raise RuntimeError("Checkpoint read requires one scheduled prompt row")
+                    last_id = int(self.input_batch.token_ids_cpu[0, begin])
+                    model_kwargs["inkling_read_checkpoint"] = (prompt_len, last_id)
+                elif (scheduler_output.scheduled_new_reqs
                         or scheduler_output.scheduled_cached_reqs.resumed_req_ids):
                     last_id = int(self.input_batch.token_ids_cpu[0, prompt_len - 1]) if begin and prompt_len else None
                     if self.get_model().prompt_checkpoint.begin(begin, prompt_len, last_id):
@@ -284,7 +304,7 @@ s = s.replace(old, """            checkpoint_length = 0
                             raise RuntimeError("Prompt checkpoint replay requires one scheduled sampling row")
                         model_kwargs["inkling_replay_prompt"] = True
                     model_kwargs["inkling_sequence_start"] = True
-                if (begin < prompt_len and begin + num_tokens_unpadded <= prompt_len
+                if (not read_only and begin < prompt_len and begin + num_tokens_unpadded <= prompt_len
                         and not model_kwargs.get("inkling_replay_prompt")):
                     checkpoint_length = begin + num_tokens_unpadded
 """ + old)

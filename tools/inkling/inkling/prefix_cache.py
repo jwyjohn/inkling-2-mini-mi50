@@ -19,15 +19,21 @@ class SessionPrefix:
         self.parent_min_suffix = 0
 
     def admit(self, request, start=0):
+        """Return True for a checkpoint read, otherwise take ownership for new writes."""
         # Every retained boundary must also be a prefix of the new global KV.
         parent, parent_written, min_suffix = self.parent_end, self.parent_written_end, self.parent_min_suffix
+        n = request.num_prompt_tokens
+        # match() compared the prefix through start. vLLM schedules its final
+        # row even when a complete checkpoint already holds that row's output.
+        exact = (0 < n <= len(self.tokens) and start == n - 1 and request.prompt_token_ids
+                 and request.prompt_token_ids[-1] == self.tokens[n - 1])
+        primary_replay = exact and n == self.prompt_end
+        parent_replay = exact and n == parent and not min_suffix
+        if ((primary_replay or parent_replay) and getattr(request.sampling_params, "max_tokens", None) == 1
+                and self._can_match(request)):
+            return True
         inherited = 0
         if start:
-            n = request.num_prompt_tokens
-            primary_replay = start == self.prompt_end - 1 and n == self.prompt_end and (
-                request.prompt_token_ids[-1] == self.tokens[n - 1])
-            parent_replay = not min_suffix and start == parent - 1 and n == parent and (
-                request.prompt_token_ids[-1] == self.tokens[n - 1])
             if not primary_replay and ((start == parent and n - parent >= min_suffix) or parent_replay):
                 inherited = parent_written
             else:
@@ -42,6 +48,7 @@ class SessionPrefix:
         self.owner = request.request_id
         self.written_end = inherited
         self.prompt_written_end = max(inherited, request.num_prompt_tokens)
+        return False
 
     def record_write(self, end):
         # A rejected speculative row still occupies a physical ring slot.
@@ -75,14 +82,17 @@ class SessionPrefix:
         self.parent_end, self.parent_written_end = parent, parent_written
         self.parent_min_suffix = min_suffix
 
+    def _can_match(self, request):
+        return (bool(self.tokens) and bool(request.prompt_token_ids) and self.salt == request.cache_salt
+                and not request.skip_reading_prefix_cache and not request.resumable
+                and request.prompt_embeds is None and not request.has_encoder_inputs
+                and request.lora_request is None and not request.num_preemptions
+                and request.sampling_params is not None
+                and request.sampling_params.prompt_logprobs is None)
+
     def match(self, request):
         ids = request.prompt_token_ids
-        if (not self.tokens or not ids or self.salt != request.cache_salt
-                or request.skip_reading_prefix_cache or request.resumable
-                or request.prompt_embeds is not None or request.has_encoder_inputs
-                or request.lora_request is not None or request.num_preemptions
-                or request.sampling_params is None
-                or request.sampling_params.prompt_logprobs is not None):
+        if not self._can_match(request):
             return 0
         # Keep the last input for logits. Check the full live prefix first.
         limit = len(ids) - 1
@@ -101,10 +111,11 @@ class SessionPrefix:
             return live_end
         # The prompt checkpoint contains the preceding convolution taps, local
         # KV window and draft features for every supported rewind position.
-        if (not self.rewind and len(ids) == self.prompt_end
+        if ((not self.rewind or getattr(request.sampling_params, "max_tokens", None) == 1)
+                and len(ids) == self.prompt_end
                 and ids == self.tokens[:self.prompt_end]):
-            # vLLM samples this row using its saved hidden state. The worker
-            # restores state through the whole prompt before computing logits.
+            # The saved output is readable even if later writes passed the
+            # speculative rewind window. vLLM still schedules one sampling row.
             return limit
         end = min(limit, self.prompt_end)
         earliest = max(1, self.prompt_written_end - self.rewind)
@@ -280,17 +291,23 @@ class PromptCheckpoint:
         self.parent_length, self.parent_min_suffix = end, min_suffix
         return end, min_suffix
 
-    def replay_hidden(self, winner_only):
-        hidden = self.last_hidden.view_as(self.last_hidden)
-        if self.last_scores is not None:
-            scores = self.last_scores.clone()
-        elif winner_only and self.last_winner is not None:
+    def replay_hidden(self, winner_only, read_at=None):
+        if read_at is None or read_at == (self.length, self.last_token_id):
+            hidden, scores, winner = self.last_hidden, self.last_scores, self.last_winner
+        elif (self.parent_output is not None and read_at == (self.parent_length, self.parent_output[0])):
+            _, hidden, scores, winner, _ = self.parent_output
+        else:
+            raise RuntimeError("Requested output has no matching resident prompt checkpoint")
+        hidden = hidden.view_as(hidden)
+        if scores is not None:
+            scores = scores.clone()
+        elif winner_only and winner is not None:
             scores = hidden[:, :0]
             scores._inkling_winner_only = True
         else:
             return hidden
-        if self.last_winner is not None:
-            scores._inkling_greedy_token = self.last_winner.clone()
+        if winner is not None:
+            scores._inkling_greedy_token = winner.clone()
         hidden._inkling_block_logits = scores
         return hidden
 
