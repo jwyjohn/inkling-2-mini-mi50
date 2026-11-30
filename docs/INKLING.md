@@ -28,13 +28,19 @@ curl -sS http://127.0.0.1:8000/v1/chat/completions \
 
 Text chat supports system, user and assistant messages, reasoning, and streaming. Send prior messages again on subsequent turns. The `usage.prompt_tokens_details.cached_tokens` field counts reused input positions. An exact prompt can also reuse its saved last-row output. A different `cache_salt` starts a separate history. The cache holds one session at a time. The HTTP service also exposes completions, tokenize, detokenize, models and reset_prefix_cache. Chat tools and multimodal inputs are outside this backend's interface.
 
+When a new turn extends the current prompt, the engine retains that prompt as the parent checkpoint. Editing the follow-up can then reuse the parent after the engine verifies the shared token IDs and session salt. The two checkpoint buffers rotate as the conversation advances. With the default DFlash2 pack the extra buffer uses 147,800,064 bytes of VRAM. The original exported weight pack works with both versions.
+
 ## Prepare the mounted directory once
 
-The exporter accepts the existing `mi50-channel-output` directory (including `verify-projections.pack`) and the matching `Inkling-2-Mini-DFlash2` snapshot. The default plan supports 131,328 total positions and 8,192 tokens per prefill chunk. Reserve about 27 GiB for the new pack and run the one-time conversion with the MI50 free.
+The exporter accepts either the official target snapshot or an existing `mi50-channel-output` directory containing `verify-projections.pack`. Use target revision `c9d028302cd0f035fdf8e7e91f089a4ce94d2195` and draft revision `4f9088ea66c21f2b99ed657d1941c306b03e84d2`. The default plan supports 131,328 total positions and 8,192 tokens per prefill chunk. [Target snapshot](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/c9d028302cd0f035fdf8e7e91f089a4ce94d2195) · [DFlash2 snapshot](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/tree/4f9088ea66c21f2b99ed657d1941c306b03e84d2)
 
 ```bash
-tools/inkling/export.sh /path/to/mi50-channel-output /path/to/Inkling-2-Mini-DFlash2 /path/to/inkling-kfd-pack
+tools/inkling/export.sh /path/to/Inkling-2-Mini /path/to/Inkling-2-Mini-DFlash2 /path/to/inkling-kfd-pack
 ```
+
+Run the one-time conversion with the MI50 free. From official weights the exporter verifies the target shard, converts the expert matrices and attention projections to the release layouts, and removes its temporary W8A8 directory after export. Allow 74 GiB free on the destination filesystem, including the 20 GiB reserve. An existing W8A8 directory skips quantization and needs about 27 GiB for the output plus the reserve.
+
+Converting the pinned snapshots on the 16 GiB host reproduced the pack used in the MI50 chat check byte for byte. This comparison covered the 28,088,377,696-byte tensor file, the plan with 38,925 relocations, the tokenizer files, chat template and generation configuration.
 
 The helper uses the local `local/inkling-2-mini-mi50:w8a8` release image and checks its two HIP libraries. It runs this branch's offline planner with those libraries. The planner applies the target's device layouts, converts the draft checkpoint to FP16, and writes instruction streams, tensor offsets and relocations. The Go loader uploads them and binds the addresses for its own GPU process. Only the exporter needs ROCm, PyTorch and Python.
 
@@ -70,3 +76,5 @@ The recorded HIP cold baseline on the same prompt was 2,175.66 prefill and 118.1
 The draft cache also preserves the oldest 256 rows of the first full DFlash2 window (5 MiB). On a new request it restores only rows covered by the verified target prefix. A turn that generated no draft leaves no draft frontier for the next request. Intermediate target prefill chunks retain the final convolutions and feature captures whenever fewer than 2,062 prompt positions remain.
 
 A cold 8,229-token conversation exercises this chunk boundary. Its 144 output tokens and all prompt IDs matched the isolated vLLM reference. The cold run reached 2,174.44 prefill and 144.43 decode tok/s. An exact replay reused all 8,229 positions and returned the same 144 tokens at 169.03 decode tok/s.
+
+The edited-follow-up check used one conversation on the native HTTP endpoint. The 8,192-token cold turn generated 152 tokens at 2,245.56 prefill and 118.52 decode tok/s. An intermediate follow-up requested one output token, then its user message was rewritten. The revised prompt reused 8,192 of 8,229 input tokens and reached 269.90 prefill tok/s on its 37 new tokens and 144.56 decode tok/s over the reply. All 144 output tokens matched the independent cold response. Retrying the original prompt then reused all 8,192 positions and returned the reference first token in 12.2 ms end to end.

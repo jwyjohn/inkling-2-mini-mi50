@@ -2,7 +2,7 @@
 # One-time conversion. The service reads only the resulting directory.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-  echo "usage: $0 <channel-output W8A8 directory> <DFlash2 snapshot> <new output directory>" >&2
+  echo "usage: $0 <official target snapshot or channel-output W8A8 directory> <DFlash2 snapshot> <new output directory>" >&2
   exit 2
 fi
 target=$(realpath "$1")
@@ -16,7 +16,7 @@ docker run --rm --device /dev/kfd --device /dev/dri --ipc host \
   -v "$(dirname "$out"):/output" --entrypoint /bin/sh \
   "${INKLING_PACK_IMAGE:-local/inkling-2-mini-mi50:w8a8}" -eu -c '
     work=$(mktemp -d)
-    cp -R /planner/inkling /planner/export.py "$work/"
+    cp -R /planner/inkling /planner/export.py /planner/pack.py /planner/pack_verify.py "$work/"
     cd /opt/inkling
     sha256sum -c /planner/release-libraries.sha256
     cp libinkling.so libinkling_prefill.so "$work/inkling/"

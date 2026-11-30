@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -14,8 +16,8 @@ from inkling.runtime import Engine
 from inkling.dflash import DFlashProposer
 
 
-def export(args, out):
-    engine = Engine(args.model, args.context, args.chunk, draft_block=8,
+def export(args, out, weights):
+    engine = Engine(weights, args.context, args.chunk, draft_block=8,
                     synchronous_readback=True, prefix_caching=True)
     if not engine.native_decode or engine.prefill_head is None or engine.coded_gates:
         raise ValueError("expected the channel-output W8A8 pack with verify projections")
@@ -120,6 +122,9 @@ def export(args, out):
             fixups.append([idx,offset,*target])
             struct.pack_into("<Q",data,offset,0)
     tensors[idx] = torch.frombuffer(data,dtype=torch.uint8)
+    payload_bytes = sum(t.numel() * t.element_size() for t in tensors.values())
+    if shutil.disk_usage(out).free < payload_bytes + (20 << 30) + (64 << 20):
+        raise OSError("Export requires room for tensors, tokenizer, plan and 20 GiB free")
     with (out/"tensors.bin").open("wb") as f:
         for i, tensor in tensors.items():
             buffers[i]["file"] = f.tell()
@@ -145,8 +150,20 @@ if __name__ == "__main__":
         parser.error("expected 32 <= chunk <= context <= 131328")
     if args.out.exists():
         parser.error("output directory already exists")
+    for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json"):
+        if not (args.model / name).is_file():
+            parser.error(f"missing {name} in {args.model}")
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         staging = Path(tmp)/"pack"
         staging.mkdir()
-        export(args,staging)
+        weights = args.model
+        if not (weights / "weights.json").is_file():
+            if not (args.model / "model-00001-of-00001.safetensors").is_file():
+                parser.error("expected an official Inkling snapshot or channel-output W8A8 pack")
+            weights = Path(tmp) / "channel-output"
+            scripts = Path(__file__).resolve().parent
+            subprocess.run([sys.executable, scripts / "pack.py", args.model, weights,
+                            "--w13-scale", "channel", "--w2-scale", "channel"], check=True)
+            subprocess.run([sys.executable, scripts / "pack_verify.py", args.model, weights], check=True)
+        export(args, staging, weights)
         staging.rename(args.out)
