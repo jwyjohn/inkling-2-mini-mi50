@@ -128,13 +128,11 @@ class DraftStep:
         ids = tuple(path)
         keep = len(ids)
         if self.proposal == ids and self.rejected_at is not None:
-            # Preserve the original rejected ID and the verifier's four- or
-            # eight-position attention geometry. A changed 64-key tile count
-            # would also change the partition of the earlier global keys.
-            keep = max(self.rejected_at + 1, 4 if len(ids) >= 4 else 1)
+            # The target can emit the first rejected edge as its bonus.
+            # Preserve the verifier's row group and last global-KV partition.
             anchor = self.key[0]
-            if (anchor + keep) // 64 != (anchor + len(ids)) // 64:
-                keep = len(ids)
+            partition_start = ((anchor + keep) // 64) * 64
+            keep = max(self.rejected_at, 4 if keep >= 4 else 1, partition_start - anchor)
         self.proposal = ids
         self.rejected_at = None
         self.submitted = keep
@@ -162,8 +160,13 @@ class PromptDraftHistory:
         if index:
             previous = self.steps[index - 1]
             accepted = len(sampled) - 1
-            previous.rejected_at = (accepted if previous.submitted is not None
-                                    and accepted < previous.submitted else None)
+            # The bonus also observes the first omitted proposal when a
+            # previously shortened block matches every submitted candidate.
+            previous.rejected_at = None
+            if (previous.submitted is not None and previous.proposal is not None
+                    and accepted <= previous.submitted and accepted < len(previous.proposal)
+                    and sampled[-1] != previous.proposal[accepted]):
+                previous.rejected_at = accepted
         key = (anchor, tuple(sampled), limit, frozenset(stop_ids))
         if index < len(self.steps) and key != self.steps[index].key:
             del self.steps[index:]
@@ -278,8 +281,8 @@ class PromptCheckpoint:
             self.saved, self.parent_saved = self.parent_saved, self.saved
             self.saved_features, self.parent_features = self.parent_features, self.saved_features
             self.length = self.parent_length
-            self.last_token_id, self.last_hidden, self.last_scores, self.last_winner = self.parent_output
-            self.draft_history = PromptDraftHistory(self.length) if self.rewind else None
+            (self.last_token_id, self.last_hidden, self.last_scores,
+             self.last_winner, self.draft_history) = self.parent_output
             replay_last = True
 
         if 0 < start <= self.length:
@@ -299,7 +302,8 @@ class PromptCheckpoint:
             self.saved, self.parent_saved = self.parent_saved, self.saved
             self.saved_features, self.parent_features = self.parent_features, self.saved_features
             self.parent_length = self.length
-            self.parent_output = self.last_token_id, self.last_hidden, self.last_scores, self.last_winner
+            self.parent_output = (self.last_token_id, self.last_hidden, self.last_scores,
+                                  self.last_winner, self.draft_history)
         elif not start or start < self.parent_length:
             self.parent_length = 0
             self.parent_output = None

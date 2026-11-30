@@ -109,6 +109,7 @@ class VerificationPolicy:
         self.hits = {}
         self.counts = {}
         self.previous = []
+        self.previous_path = []
         self.bonus_edge = None
         self.fresh_samples = 0
         self.fresh_tokens = 0.
@@ -128,7 +129,7 @@ class VerificationPolicy:
             self.fresh_variance += weight * (delta * (reward - self.fresh_tokens) - self.fresh_variance)
             self.fresh_seconds += weight * (seconds - self.fresh_seconds)
         for i, key in enumerate(self.previous[:accepted + 1]):
-            self._observe_edge(key, i < accepted)
+            self._observe_edge(key, i < accepted or self.previous_path[i] == bonus_token)
         if accepted == depth and self.bonus_edge is not None and bonus_token is not None:
             key, token = self.bonus_edge
             self._observe_edge(key, token == bonus_token)
@@ -195,6 +196,7 @@ class VerificationPolicy:
             if best < len(path):
                 self.shortened_bonus = path[best]
         self.previous = keys[:best]
+        self.previous_path = path
         self.bonus_edge = (keys[best], path[best]) if best < len(path) else None
         self.previous_fresh = fresh
         return path[:best]

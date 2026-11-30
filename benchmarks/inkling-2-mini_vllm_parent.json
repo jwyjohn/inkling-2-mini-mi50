@@ -1,0 +1,113 @@
+{
+  "previous_commit": "350ba3deaee061ae49e588abe5e3aa852d46c93f",
+  "previous_image": "sha256:902f8c28537195a8e3ef9e9505f27af5610ff7cc7079044a20e5b48821740b4f",
+  "image": "sha256:e26c5f6fc7729642527107d3724b0da6a7f8ab65eea44c56184f13fdfad4fce6",
+  "archive_sha256": "1121d88d70a98ef433a762b8e6d979866e8b47ef65ef0a64f9e740e72500d3be",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MATH-500 #133 conversation per image. Same MI50, read-only W8A8 target and FP16 DFlash2, vLLM chat endpoint, temperature zero. The 8192-token cold prompt is followed by a one-token geometry follow-up, then a full replay of the original prompt. All rendered input IDs and every returned output ID matched the stored cold references. SHA-256 encodes output IDs as little-endian int32. Per-request hardware dispatch counts come from Linux uprobes on the serving container’s ink_draft_block_resident and ink_short_verify_selected HIP host entry points. vLLM metrics supply times and accepted/proposed counts. Decode excludes the first token. vLLM reserves one scheduled position for sampling an exact prompt. Each time is a single observation.",
+  "baseline": {
+    "cold": {
+      "prompt": 8192,
+      "cached": 0,
+      "output": 152,
+      "wall_s": 5.01088,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "draft_blocks": 31,
+      "verify_blocks": 31,
+      "prefill_s": 3.771165,
+      "prefill_tps": 2172.27,
+      "decode_s": 1.212603,
+      "decode_tps": 124.53,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120,
+      "answer": "\\boxed{120^\\circ}"
+    },
+    "child": {
+      "prompt": 8229,
+      "cached": 8192,
+      "output": 1,
+      "wall_s": 0.16369,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "draft_blocks": 0,
+      "verify_blocks": 0,
+      "prefill_s": 0.139639,
+      "prefill_tps": 264.97,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0
+    },
+    "parent": {
+      "prompt": 8192,
+      "cached": 8191,
+      "output": 152,
+      "wall_s": 1.24087,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "draft_blocks": 31,
+      "verify_blocks": 31,
+      "prefill_s": 0.004387,
+      "prefill_tps": 227.94,
+      "decode_s": 1.215526,
+      "decode_tps": 124.23,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120,
+      "answer": "\\boxed{120^\\circ}"
+    }
+  },
+  "current": {
+    "cold": {
+      "prompt": 8192,
+      "cached": 0,
+      "output": 152,
+      "wall_s": 5.02456,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "draft_blocks": 31,
+      "verify_blocks": 31,
+      "prefill_s": 3.785556,
+      "prefill_tps": 2164.01,
+      "decode_s": 1.213056,
+      "decode_tps": 124.48,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120,
+      "answer": "\\boxed{120^\\circ}"
+    },
+    "child": {
+      "prompt": 8229,
+      "cached": 8192,
+      "output": 1,
+      "wall_s": 0.15832,
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840",
+      "draft_blocks": 0,
+      "verify_blocks": 0,
+      "prefill_s": 0.138162,
+      "prefill_tps": 267.8,
+      "decode_s": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0
+    },
+    "parent": {
+      "prompt": 8192,
+      "cached": 8191,
+      "output": 152,
+      "wall_s": 1.03216,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "draft_blocks": 0,
+      "verify_blocks": 31,
+      "prefill_s": 0.002995,
+      "prefill_tps": 333.85,
+      "decode_s": 1.010765,
+      "decode_tps": 149.39,
+      "rounds": 31,
+      "proposed": 147,
+      "accepted": 120,
+      "answer": "\\boxed{120^\\circ}"
+    }
+  }
+}

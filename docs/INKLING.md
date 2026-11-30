@@ -60,6 +60,10 @@ docker run --rm --device /dev/kfd --device /dev/dri --ipc=host \
 
 On MATH-500 #133, the greedy vLLM verifier accepted 120 of 182 proposals over 31 rounds at 8K. Earlier vLLM scheduling verified 214 proposals for the same 120 accepts. The current cold request measured 2,145.45 prefill and 124.71 decode tok/s. The previous vLLM release measured 2,179.88 and 118.25 on the same input IDs. A follow-up hit 8,192 of 8,229 prompt tokens and reached 144.85 decode tok/s. Both turns returned all 152 and 144 reference output IDs respectively. Each rate is a single observation. [vLLM integration measurements](../benchmarks/inkling-2-mini_vllm_port.json)
 
+The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that prompt it checks the committed tokens, stop IDs and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the row group and global KV partition stay the same.
+
+In one 8K MATH-500 conversation, a one-token follow-up reused the original 8,192 positions. Returning to the parent then ran zero draft blocks, down from 31. Both versions ran 31 target verification blocks and produced the same 152 tokens. Parent replay decode increased from 124.23 to 149.39 tok/s. Cold prefill/decode measured 2,172.27/124.53 and 2,164.01/124.48 tok/s respectively. [Paired vLLM replay measurements](../benchmarks/inkling-2-mini_vllm_parent.json)
+
 To prepare the vLLM target mount from the official snapshot, choose an empty output directory and run the following once. The target and draft revisions are listed below. The same W8A8 directory can be passed to the Go pack exporter.
 
 ```bash
