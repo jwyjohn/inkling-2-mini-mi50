@@ -1,6 +1,6 @@
 # Inkling-2-Mini on one MI50
 
-The `inkling-2-mini` branch provides a second Go executable. It uses the project's KFD driver, tokenizer and OpenAI HTTP server. One AQL queue runs Inkling's W8A8 target, compact prefill, single-token decode, FP16 DFlash2 proposer and two- to eight-row verifier. The Go service performs prefix matching and owns the target KV, convolution state, captured features and draft KV. Greedy requests use speculative decoding. Requests requiring sampling, penalties or logprobs use full target logits.
+The `inkling-2-mini` branch provides a second Go executable. It uses the project's KFD driver, tokenizer and OpenAI HTTP server. One AQL queue runs Inkling's W8A8 target, compact prefill, single-token decode, FP16 DFlash2 proposer and two- to eight-row verifier. The Go service performs prefix matching and owns the target KV, convolution state, captured features and draft KV. Unconstrained greedy requests use speculative decoding. When the client requests output logprobs, the same verifier returns full FP32 target logits for each position. The server computes the requested logprobs only for emitted tokens, including a correction or bonus token. Requests that change token selection through sampling, penalties, minimum length, a token allow-list or logit bias use the single-token target sampler.
 
 ## Build and serve
 
@@ -74,7 +74,7 @@ On a 32 GiB MI50, MATH-500 question 133 was submitted through the native chat en
 | Cold | 8,192 | 0 | 2,247.34 | 118.62 | 120° |
 | Follow-up | 8,229 | 8,192 | 269.05 (37 new tokens) | 146.74 | 60° |
 
-The recorded HIP cold baseline on the same prompt was 2,175.66 prefill and 118.11 decode tok/s. These are single-conversation measurements. Native throughput at 32K and 128K has not been measured.
+The recorded HIP cold baseline on the same prompt was 2,175.66 prefill and 118.11 decode tok/s. These are single-conversation measurements. The long-context checks below use the same question with longer source excerpts.
 
 
 The draft cache also preserves the oldest 256 rows of the first full DFlash2 window (5 MiB). On a new request it restores only rows covered by the verified target prefix. Each target request limits the shared draft prefix, including one-token and scored requests that bypass the proposer. The physical ring and its saved head remain available until the next projection. A cache miss prevents any reuse of those rows. Intermediate target prefill chunks retain the final convolutions and feature captures whenever fewer than 2,062 prompt positions remain.
@@ -88,3 +88,9 @@ On an 8,192-token greedy prompt followed by a logprobs request, the previous rel
 The wait-policy comparison used the same cold prompt, a single streamed response per configuration and the serving container's cgroup CPU time. With polling throughout, CPU time before the first streamed token was 362.9 ms and the whole request used 1.642 CPU seconds. With events for compact prefill, those figures were 5.2 ms and 1.285 CPU seconds. Both requests took 4.921 seconds end to end. Prefill/decode throughput was 2,249.23/118.53 tok/s with polling and 2,248.50/118.55 tok/s with prefill events. The 152 output IDs, 31 speculative rounds and 120 accepted proposals matched. Event waits throughout decode measured 116.16 tok/s, and sleeping for part of each verification measured 118.34 tok/s.
 
 A scored one-token retry between the cold prompt and the follow-up reused all 8,192 target positions. The subsequent follow-up reused 2,011 of the first 2,048 draft KV rows and projected the 37 new rows. The 152 cold and 144 follow-up output tokens matched the independent cold references. On that single trace, the previous and updated binaries reached 2,250.22 and 2,250.99 prefill tok/s and 118.35 and 118.48 decode tok/s on the cold prompt. Follow-up decode went from 144.43 to 146.75 tok/s, and follow-up end-to-end latency went from 1.131 to 1.115 seconds.
+
+### Greedy output logprobs at 128K
+
+MATH-500 question 133 used 131,072 cold input tokens and requested the top three logprobs. The earlier single-token sampler reached 1,454.23 prefill and 51.57 decode tok/s. With the full-logit DFlash2 verifier, prefill was 1,452.28 and decode was 72.12 tok/s. The verifier accepted 94 of 131 draft tokens in 28 rounds. Both runs returned 120°. The single-token and block verifiers shared the first 44 output tokens and generated 169 and 130 tokens respectively. The revised server returned the same 130 token IDs when the prompt was replayed without logprobs. Each emitted token in the scored response matched the most probable token in its reported distribution. [Request and comparison record](../benchmarks/inkling-2-mini_scored_verify.json)
+
+On the frozen 32,768-token version of this question, the ordinary greedy endpoint with logprobs disabled reached 2,017.39 prefill and 110.22 decode tok/s. The cold request generated 150 tokens, returned 120° and accepted 114 of 180 draft tokens in 34 verification rounds.

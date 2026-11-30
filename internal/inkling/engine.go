@@ -306,7 +306,7 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 		a.Barrier = e.slots["decode_flags"] + uint64(e.bank*240)
 		e.bank ^= 1
 		a.Next = e.slots["decode_flags"] + uint64(e.bank*240)
-		if prog == "block_verify" {
+		if prog == "block_verify" && !e.scores {
 			a.Selected = e.winner.VA
 		}
 	} else {
@@ -318,6 +318,12 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 	signal := e.signal
 	if prog == "main" && n >= 32 {
 		signal = e.prefillSignal
+	}
+	if prog == "block_verify" && e.scores {
+		// The full verifier writes contiguous hidden rows, then FP32 logits,
+		// then the accepted greedy prefix and its correction or bonus token.
+		scores := a.Output + uint64(n*hidden*4)
+		e.copy(scores, e.stage.VA, uint64(n*(vocab+1)*4))
 	}
 	if history || prog == "block_verify" {
 		return 0, e.waitOn(signal)

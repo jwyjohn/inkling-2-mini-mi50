@@ -53,7 +53,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 	}
 	res := &model.Result{PromptTokens: n}
-	e.scores = !(req.Params.Greedy() && req.Params.RepetitionPenalty == 1 && req.Params.FrequencyPenalty == 0 && req.Params.PresencePenalty == 0 && len(req.Params.LogitBias) == 0 && len(req.Params.AllowedTokens) == 0 && req.MinTokens == 0 && req.Logprobs < 0)
+	speculative := req.Params.Greedy() && req.Params.RepetitionPenalty == 1 && req.Params.FrequencyPenalty == 0 && req.Params.PresencePenalty == 0 && len(req.Params.LogitBias) == 0 && len(req.Params.AllowedTokens) == 0 && req.MinTokens == 0
+	e.scores = !speculative || req.Logprobs >= 0
 	old := e.cache
 	e.ResetCache() // A cancelled or failed generation may overwrite the physical rings.
 	start := time.Now()
@@ -111,24 +112,29 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	rng := rand.New(rand.NewPCG(rngSeed, 42))
 	var state *sample.State
-	if e.scores {
+	if !speculative {
 		state = sample.NewState(vocab, req.Prompt)
 	}
-	logits := unsafe.Slice((*float32)(e.stage.Ptr()), vocab)
-	hostSample := func(raw []float32) model.Step {
-		v := slices.Clone(raw)
-		if res.Output < req.MinTokens {
-			for id := range req.StopTokens {
-				if id >= 0 && int(id) < vocab {
-					v[id] = float32(math.Inf(-1))
+	resultStep := func(id int32, row int) model.Step {
+		step := model.Step{Token: id}
+		if !e.scores {
+			return step
+		}
+		raw := unsafe.Slice((*float32)(unsafe.Add(e.stage.Ptr(), row*vocab*4)), vocab)
+		if !speculative {
+			v := slices.Clone(raw)
+			if res.Output < req.MinTokens {
+				for stop := range req.StopTokens {
+					if stop >= 0 && int(stop) < vocab {
+						v[stop] = float32(math.Inf(-1))
+					}
 				}
 			}
+			sample.Penalize(v, &req.Params, state)
+			step.Token = sample.Draw(v, &req.Params, rng)
 		}
-		sample.Penalize(v, &req.Params, state)
-		id := sample.Draw(v, &req.Params, rng)
-		step := model.Step{Token: id}
 		if req.Logprobs >= 0 {
-			step.LogProb, step.Top = sample.LogSoftmaxTop(raw, id, req.Logprobs)
+			step.LogProb, step.Top = sample.LogSoftmaxTop(raw, step.Token, req.Logprobs)
 		}
 		return step
 	}
@@ -161,16 +167,13 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 		e.snapshot(n, e.currentSnapshot, false)
 	}
-	step := model.Step{Token: winner}
-	if e.scores {
-		if replay {
-			e.copy(e.currentSnapshot.output+hidden*4, e.stage.VA, vocab*4)
-			if err := e.wait(); err != nil {
-				return nil, err
-			}
+	if e.scores && replay {
+		e.copy(e.currentSnapshot.output+hidden*4, e.stage.VA, vocab*4)
+		if err := e.wait(); err != nil {
+			return nil, err
 		}
-		step = hostSample(logits)
 	}
+	step := resultStep(winner, 0)
 	res.PrefillTime = time.Since(start)
 	decodeStart := time.Now()
 	deliver := func(x model.Step) bool {
@@ -245,7 +248,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		anchor := len(tokens) - 1
 		limit := min(7, req.MaxTokens-res.Output-1)
 		var proposed []int32
-		if !e.scores && limit > 0 {
+		if speculative && limit > 0 {
 			if round > 0 {
 				depth.observe(acceptedLast, tokens[anchor])
 			}
@@ -325,11 +328,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 				return nil, err
 			}
 			written = max(written, anchor+1)
-			next := model.Step{Token: id}
-			if e.scores {
-				next = hostSample(logits)
-			}
-			more = deliver(next)
+			more = deliver(resultStep(id, 0))
 			prevAccepted = len(depth.previous) == 0
 			continue
 		}
@@ -340,7 +339,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		written = max(written, anchor+len(block))
 		res.Rounds++
 		res.Verified += len(proposed)
-		verified := unsafe.Slice((*int32)(e.winner.Ptr()), len(block))
+		winners := e.winner.Ptr()
+		if e.scores {
+			winners = unsafe.Add(e.stage.Ptr(), len(block)*vocab*4)
+		}
+		verified := unsafe.Slice((*int32)(winners), len(block))
 		prevAccepted = true
 		for i, id := range verified {
 			if id < 0 {
@@ -357,7 +360,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 					}
 				}
 			}
-			more = deliver(model.Step{Token: id})
+			more = deliver(resultStep(id, i))
 			if !more {
 				break
 			}
