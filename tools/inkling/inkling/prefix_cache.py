@@ -166,6 +166,7 @@ class PromptDraftHistory:
         self.prompt_end = prompt_end
         self.steps = []
         self.cursor = 0
+        self.stop_ids = frozenset()
 
     def step(self, anchor, sampled, limit, stop_ids, window, *, greedy=False):
         # Limit retained CPU data to one draft window of generated positions.
@@ -177,6 +178,12 @@ class PromptDraftHistory:
                 or anchor - self.prompt_end >= window):
             self.cursor = None
             return None
+        if not index and stop_ids != self.stop_ids:
+            # Stops can truncate a verifier block. The draft network and its
+            # selector only consumed the verified prefix and proposal length.
+            self.stop_ids = frozenset(stop_ids)
+            for step in self.steps:
+                step.rejected_at = None
         if index:
             previous = self.steps[index - 1]
             accepted = len(sampled) - 1
@@ -187,7 +194,7 @@ class PromptDraftHistory:
                     and accepted <= previous.submitted and accepted < len(previous.proposal)
                     and sampled[-1] != previous.proposal[accepted]):
                 previous.rejected_at = accepted
-        key = (anchor, tuple(sampled), limit, frozenset(stop_ids))
+        key = (anchor, tuple(sampled), limit)
         if index < len(self.steps) and key != self.steps[index].key:
             del self.steps[index:]
         if index == len(self.steps):

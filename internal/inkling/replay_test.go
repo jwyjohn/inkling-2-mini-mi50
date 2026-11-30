@@ -32,6 +32,11 @@ func TestReplayDrawChangeInvalidatesOnlyRejectionHints(t *testing.T) {
 	if !h.bind(&req) || h.steps[0].rejected != 1 {
 		t.Fatal("logprob output changed the draw")
 	}
+	req.StopTokens = map[int32]bool{80: true}
+	if !h.bind(&req) || h.steps[0].rejected != -1 || h.steps[0].proposal != nil || h.steps[0].lattice == nil {
+		t.Fatal("changed stops must clear rejection hints and preserve the candidate table")
+	}
+	h.steps[0].proposal, h.steps[0].rejected = []int32{3, 4}, 1
 	req.Params.LogitBias[3] = 0.5
 	if !h.bind(&req) || h.steps[0].rejected != -1 || h.steps[0].proposal != nil || h.steps[0].lattice == nil {
 		t.Fatal("changed bias must clear rejection hints and preserve the candidate table")

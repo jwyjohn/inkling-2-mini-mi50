@@ -14,6 +14,7 @@ type replayDraw struct {
 	seed      uint64
 	minTokens int
 	ignoreEOS bool
+	stops     []int32
 }
 
 type draftHistory struct {
@@ -26,7 +27,7 @@ type draftHistory struct {
 func (h *draftHistory) bind(req *model.Request) bool {
 	var next *replayDraw
 	if req.Params.Greedy() || req.Seed != nil {
-		next = &replayDraw{params: req.Params, minTokens: req.MinTokens, ignoreEOS: req.IgnoreEOS}
+		next = &replayDraw{params: req.Params, minTokens: req.MinTokens, ignoreEOS: req.IgnoreEOS, stops: stopKey(req)}
 		if !req.Params.Greedy() {
 			next.seed = *req.Seed
 		}
@@ -48,9 +49,9 @@ func (h *draftHistory) bind(req *model.Request) bool {
 // A lattice belongs to one exact verified history. Keep at most one draft window
 // and discard its suffix when either the sampled tokens or request limits change.
 type draftStep struct {
-	anchor, limit, rejected  int
-	sampled, stops, proposal []int32
-	lattice                  *table
+	anchor, limit, rejected int
+	sampled, proposal       []int32
+	lattice                 *table
 }
 
 func stopKey(r *model.Request) []int32 {
@@ -64,8 +65,8 @@ func stopKey(r *model.Request) []int32 {
 	slices.Sort(ids)
 	return ids
 }
-func (d *draftStep) matches(anchor int, sampled []int32, limit int, stops []int32) bool {
-	return d.anchor == anchor && d.limit == limit && slices.Equal(d.sampled, sampled) && slices.Equal(d.stops, stops)
+func (d *draftStep) matches(anchor int, sampled []int32, limit int) bool {
+	return d.anchor == anchor && d.limit == limit && slices.Equal(d.sampled, sampled)
 }
 func (d *draftStep) trim(path []int32) []int32 {
 	keep := len(path)

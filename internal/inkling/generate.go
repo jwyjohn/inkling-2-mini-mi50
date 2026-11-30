@@ -219,7 +219,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 
 	trackRejection := req.MaxTokens > 2 && len(req.Params.AllowedTokens) == 0 && history.bind(req)
 	steps := history.steps
-	stops := stopKey(req)
 	var memo *draftStep
 	prevAnchor := n - 1
 	draft := old.draft
@@ -284,11 +283,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			memo = nil
 			if anchor-n < 2048 {
 				sampled := tokens[prevAnchor+1:]
-				if round < len(steps) && !steps[round].matches(anchor, sampled, limit, stops) {
+				if round < len(steps) && !steps[round].matches(anchor, sampled, limit) {
 					steps = steps[:round]
 				}
 				if round == len(steps) {
-					steps = append(steps, draftStep{anchor: anchor, limit: limit, sampled: slices.Clone(sampled), stops: stops, rejected: -1})
+					steps = append(steps, draftStep{anchor: anchor, limit: limit, sampled: slices.Clone(sampled), rejected: -1})
 				}
 				memo = &steps[round]
 			}

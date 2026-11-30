@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 
 import torch
-from inkling.prefix_cache import PromptCheckpoint, SessionPrefix
+from inkling.prefix_cache import PromptCheckpoint, PromptDraftHistory, SessionPrefix
 
 
 def checkpoint():
@@ -26,6 +26,30 @@ def request(ids, salt="chat"):
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_changed_stops_keep_lattices_only_on_the_verified_continuation(self):
+        history = PromptDraftHistory(16)
+        def step(anchor, sampled, stops, limit=7):
+            return history.step(anchor, sampled, limit, stops, 2048, greedy=True)
+
+        path = [4, 5, 6, 7, 8, 9, 10]
+        first = step(16, [3], {80})
+        first.lattice = object()
+        first.trim_rejected_tail(path)
+        second = step(18, [4, 11], {80})
+        self.assertEqual(first.rejected_at, 1)
+        history.cursor = 0
+        replay = step(16, [3], {81})
+        self.assertIs(replay, first)
+        self.assertIsNotNone(replay.lattice)
+        self.assertEqual(replay.trim_rejected_tail(path), path)
+        self.assertIs(step(18, [4, 11], {81}), second)
+
+        history.cursor = 0
+        step(16, [3], {81})
+        self.assertIsNot(step(18, [4, 12], {81}), second)
+        history.cursor = 0
+        self.assertIsNone(step(16, [3], {81}, limit=3).lattice)
+
     def test_one_token_read_keeps_both_outputs_and_the_live_continuation(self):
         p = checkpoint()
         hidden = torch.tensor([[0.5]])
