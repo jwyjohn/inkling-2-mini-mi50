@@ -26,6 +26,46 @@ def request(ids, salt="chat"):
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_abort_during_prefill_requires_completed_rows_and_a_rebuildable_suffix(self):
+        ids = list(range(64))
+        req = request(ids)
+        req.status = SimpleNamespace(name="FINISHED_ABORTED")
+        req.num_tokens = len(ids)
+        req.all_token_ids = ids
+        req.num_computed_tokens = 32
+        session = SessionPrefix(8)
+        session.admit(req)
+        session.confirm_prefill("other", (32, 14), None)
+        session.confirm_prefill(req.request_id, (16, 14), None)
+        session.finish(req)
+        self.assertEqual(session.match(request(ids)), 0)
+
+        session.admit(req)
+        session.confirm_prefill(req.request_id, (32, 14), None)
+        session.finish(req)
+        self.assertEqual(session.match(request(ids[:45])), 0)
+        self.assertEqual(session.match(request([99] + ids[1:])), 0)
+        self.assertEqual(session.match(request(ids, salt="other")), 0)
+        retry = request(ids[:32] + [99] * 14)
+        self.assertEqual(session.match(retry), 32)
+        self.assertFalse(session.admit(retry, 32))
+
+        p = checkpoint()
+        hidden = torch.empty(0, 1)
+        hidden._inkling_history_only = True
+        self.assertIsNone(p.save_chunk(32, 64, 16, hidden, 31))
+        p.live.fill_(7)
+        self.assertFalse(p.begin(32, 46, 99))
+        self.assertEqual((p.live.item(), p.features_ready_at), (7, 46))
+        self.assertEqual((p.reused_prefix, p.pending_draft_prefix), (32, 32))
+
+        session.admit(req)
+        req.num_computed_tokens = len(ids)
+        session.confirm_prefill(req.request_id, (len(ids), None), None)
+        session.finish(req)
+        self.assertEqual(session.match(request(ids)), len(ids) - 1)
+        self.assertEqual(session.match(request(ids + [99])), len(ids))
+
     def test_abort_only_retains_confirmed_and_restorable_positions(self):
         ids = list(range(40))
         req = request(ids[:32])

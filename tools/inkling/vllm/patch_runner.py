@@ -13,7 +13,27 @@ p = Path("/app/vllm/vllm/v1/engine/core.py")
 s = p.read_text()
 old = "if vllm_config.cache_config.enable_prefix_caching or kv_connector is not None:"
 assert s.count(old) == 1
-p.write_text(s.replace(old, 'if (vllm_config.cache_config.enable_prefix_caching and vllm_config.model_config.hf_config.model_type != "inkling_mi50") or kv_connector is not None:'))
+s = s.replace(old, 'if (vllm_config.cache_config.enable_prefix_caching and vllm_config.model_config.hf_config.model_type != "inkling_mi50") or kv_connector is not None:')
+# The synchronous step has finished the worker operation before draining
+# cancellations. A queued batch could already have overwritten the live rings.
+at = s.index("        self._process_aborts_queue()", s.index("    def step(self)"))
+s = s[:at] + """        progress = getattr(model_output, "inkling_prefill_progress", None)
+        if progress is not None:
+            self.scheduler._inkling_prefix.confirm_prefill(
+                model_output.req_ids[0], progress, model_output.inkling_chunk_checkpoint)
+""" + s[at:]
+p.write_text(s)
+p = Path("/app/vllm/vllm/v1/engine/core_client.py")
+s = p.read_text()
+old = "            outputs = self.get_output()"
+at = s.index(old, s.index("class InprocClient(")) + len(old)
+# The ROCm API server runs this client on its HTTP event loop. Give ready
+# sockets and their ASGI handlers time between multi-second prefill chunks.
+s = s[:at] + """
+            prefix = getattr(self.engine_core.scheduler, "_inkling_prefix", None)
+            if prefix is not None and prefix.confirmed_prefill is not None and prefix.confirmed_prefill[1] is not None:
+                await asyncio.sleep(0.001)""" + s[at:]
+p.write_text(s)
 p = Path("/app/vllm/vllm/v1/core/sched/scheduler.py")
 s = p.read_text()
 old = "        self.kv_cache_manager = KVCacheManager("
@@ -92,6 +112,8 @@ s = p.read_text()
 at = s.index("    @staticmethod", s.index("class ModelRunnerOutput:"))
 p.write_text(s[:at] + """    # Local MI50 chunk boundary and minimum suffix for safely restoring it.
     inkling_chunk_checkpoint: tuple[int, int] | None = None
+    # A final prompt snapshot has no required continuation.
+    inkling_prefill_progress: tuple[int, int | None] | None = None
 
 """ + s[at:])
 p = Path("/app/vllm/vllm/v1/core/kv_cache_manager.py")
@@ -451,15 +473,18 @@ s = s[:end] + """            if discard_prompt_sample:
                 checkpoint = self.get_model().prompt_checkpoint
                 if checkpoint_length == prompt_len:
                     checkpoint.save(checkpoint_length, model_output, last_id)
+                    model_output._inkling_prefill_progress = (checkpoint_length, None)
                 else:
                     saved = checkpoint.save_chunk(checkpoint_length, prompt_len,
                         self.scheduler_config.max_num_batched_tokens, model_output, last_id)
+                    model_output._inkling_prefill_progress = checkpoint.live_prefill
                     if saved is not None:
                         model_output._inkling_chunk_checkpoint = saved
 """ + s[end:]
 old = "                req_ids=req_ids_output_copy,"
 assert s.count(old) == 1
-s = s.replace(old, old + '\n                inkling_chunk_checkpoint=getattr(hidden_states, "_inkling_chunk_checkpoint", None),')
+s = s.replace(old, old + '\n                inkling_chunk_checkpoint=getattr(hidden_states, "_inkling_chunk_checkpoint", None),'
+              '\n                inkling_prefill_progress=getattr(hidden_states, "_inkling_prefill_progress", None),')
 old = "                sample_hidden_states = hidden_states[logits_indices]\n                logits = self.model.compute_logits(sample_hidden_states)"
 assert s.count(old) == 1
 s = s.replace(old, """                if getattr(hidden_states, "_inkling_discard_sample", False):

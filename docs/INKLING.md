@@ -67,7 +67,7 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 | Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Measured vLLM image and results |
 | ---: | ---: | ---: | ---: | --- |
 | 8,192 | 152 | 2,180.89 | 125.40 | [c26494dff824](../benchmarks/inkling-2-mini_vllm_stop_replay.json) |
-| 32,768 | 150 | 2,008.62 | 109.85 | [f4ae1760ae5d](../benchmarks/inkling-2-mini_vllm_parent_tail.json) |
+| 32,768 | 150 | 2,019.66 | 110.82 | [7b94bb7b4b8a](../benchmarks/inkling-2-mini_vllm_prefill_resume.json) |
 | 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
 
 ### Single-stream DFlash2 sampling in vLLM
@@ -78,7 +78,11 @@ One cold 8,192-token run of MATH-500 #133 used temperature 0.8, top-k 40, top-p 
 
 ### DFlash2 verification and checkpoint measurements
 
-When vLLM confirms cancellation after the first prompt output, the scheduler retains the saved prompt and any acknowledged assistant positions that still fit in the target's rewind window. It counts all scheduled writes against that window, including a verification block in flight. DFlash2 reuses draft KV through the cancelled prompt and rebuilds subsequent projections from the verified target features. Cancellation during the initial prefill publishes no new prefix.
+When vLLM confirms cancellation after the first prompt output, the scheduler retains the saved prompt and any acknowledged assistant positions that still fit in the target's rewind window. It counts all scheduled writes against that window, including a verification block in flight. DFlash2 reuses draft KV through the cancelled prompt and rebuilds subsequent projections from the verified target features.
+
+Cancellation before the first output can also retain the last completed prefill chunk. The synchronous worker confirms its position before the core processes pending aborts. The in-process ROCm client gives HTTP handlers time to run between chunks. A retry can resume from the live KV when its cache salt and prefix tokens match and its remaining input can rebuild the required DFlash2 features.
+
+On a 32,768-token MATH-500 #133 prompt, the client requested cancellation during the second 8,192-token chunk. vLLM returned the terminal abort event before any output tokens. The sampled retry reused 16,384 positions and launched the remaining two chunks. Its 261 output IDs, text and every raw top-three logprob matched the uninterrupted cold reference. Retry prefill took 9.135 seconds and decode reached 48.65 tok/s. The earlier cold reference took 16.752 seconds for prefill and reached 48.43 decode tok/s. With an empty prompt cache and greedy sampling the new build measured 2,019.66 prefill and 110.82 decode tok/s, compared with 2,008.62 and 109.85 previously. [Prefill cancellation, retry and cold measurements](../benchmarks/inkling-2-mini_vllm_prefill_resume.json)
 
 On one 8K MATH-500 #133 conversation the client cancelled after nine streamed tokens, received the terminal `abort` event and sent a follow-up containing the first eight assistant tokens. The previous release recomputed all 8,227 input positions. The new release reused 8,200 and computed 27. Prefill fell from 4.627 to 0.901 seconds and end-to-end time from 8.645 to 4.318 seconds. Both answered 60°. Follow-up decode measured 82.43 tok/s over 331 outputs on the old build and 80.50 tok/s over 275 on the new build. An independent control ended the parent normally after nine tokens. Its 275 follow-up token IDs and every top-three logprob matched the cancelled session. [Interrupted-session measurements and control](../benchmarks/inkling-2-mini_vllm_abort.json)
 

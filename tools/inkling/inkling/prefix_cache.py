@@ -22,6 +22,8 @@ class SessionPrefix:
         self.parent_end = self.parent_written_end = 0
         self.parent_min_suffix = 0
         self.aborted_prompt_end = None
+        self.confirmed_prefill = None
+        self.partial_min_suffix = None
 
     def can_rewind_parent(self, start):
         return (not self.parent_min_suffix
@@ -70,11 +72,18 @@ class SessionPrefix:
             self.parent_written_end = max(end, self.written_end)
             self.parent_min_suffix = min_suffix
 
+    def confirm_prefill(self, request_id, progress, saved_chunk):
+        if self.owner == request_id:
+            self.confirmed_prefill = progress
+            if saved_chunk is not None:
+                self.record_chunk(request_id, *saved_chunk)
+
     def finish(self, request):
         if self.owner != request.request_id:
             return
         written_end, prompt_written_end = self.written_end, self.prompt_written_end
         parent, parent_written, min_suffix = self.parent_end, self.parent_written_end, self.parent_min_suffix
+        confirmed = self.confirmed_prefill
         self.clear()
         status = request.status.name
         if (status not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED", "FINISHED_ABORTED")
@@ -83,23 +92,29 @@ class SessionPrefix:
             return
         # The last sample and rejected proposals have no committed target KV.
         end = min(request.num_computed_tokens, request.num_tokens - 1)
-        if end < request.num_prompt_tokens:
-            return
         if status == "FINISHED_ABORTED":
-            # The final prefill output confirms that the worker saved the prompt.
             # A preempted request can carry output IDs from an earlier admission.
             if request.num_preemptions:
                 return
-            # A verification already in flight may overwrite rolling state beyond
-            # the last acknowledged token. Without enough rewind use the snapshot.
-            if not self.rewind or written_end - end > self.rewind:
+            if end < request.num_prompt_tokens:
+                # An abort can arrive before the first token, even for a chunk
+                # that has finished on the device. Require its worker result.
+                if confirmed is None or confirmed[0] != request.num_computed_tokens:
+                    return
+                end, suffix = confirmed
+                if end < request.num_prompt_tokens:
+                    self.partial_min_suffix = max(1, suffix)
+            elif not self.rewind or written_end - end > self.rewind:
+                # A verification in flight can overwrite the live rolling state.
                 end = request.num_prompt_tokens
             # Draft projections beyond this boundary depend on how far the
             # proposer ran before cancellation. Rebuild them from target features.
-            self.aborted_prompt_end = request.num_prompt_tokens
+            self.aborted_prompt_end = min(end, request.num_prompt_tokens)
+        elif end < request.num_prompt_tokens:
+            return
         self.tokens = request.all_token_ids[:end]
         self.salt = request.cache_salt
-        self.prompt_end = request.num_prompt_tokens
+        self.prompt_end = request.num_prompt_tokens if self.partial_min_suffix is None else 0
         self.written_end = written_end if written_end >= end else end + self.rewind
         self.prompt_written_end = prompt_written_end
         self.parent_end, self.parent_written_end = parent, parent_written
@@ -128,6 +143,10 @@ class SessionPrefix:
         # Keep the last input for logits. Check the full live prefix first.
         limit = len(ids) - 1
         live = len(self.tokens)
+        if self.partial_min_suffix is not None:
+            # No last-row output exists here. A KV-only chunk also needs
+            # enough new positions to refill the drafter's feature window.
+            return live if len(ids) - live >= self.partial_min_suffix and ids[:live] == self.tokens else 0
         if limit >= live and ids[:live] == self.tokens:
             return live
         # Rejected proposals also write physical ring slots. Count those
@@ -250,6 +269,7 @@ class PromptCheckpoint:
         self.pending_draft_prefix = 0
         self.draft_shared_until = 0
         self.draft_history = None
+        self.live_prefill = None
 
     def reserve(self, key, size):
         # The backbone describes its state before the instruction stream is
@@ -302,6 +322,7 @@ class PromptCheckpoint:
         return last_token_id, hidden[-1:].clone(), last_scores, last_winner, history
 
     def save(self, length, hidden, last_token_id=None):
+        self.live_prefill = None
         self.saved.copy_(self.live, non_blocking=True)
         if self.features is not None:
             self.saved_features[:length].copy_(self.features[:length], non_blocking=True)
@@ -311,15 +332,14 @@ class PromptCheckpoint:
 
     def save_chunk(self, end, prompt_length, chunk_size, hidden, last_token_id):
         """Use the spare parent bank for the boundary before the final chunk."""
-        if self.parent_length:
-            return None
         if getattr(hidden, "_inkling_history_only", False):
             # DFlash history-only prefill stops at the final KV write. Two
             # four-tap convolutions must age out before the feature ring fills.
             self.features_ready_at = end + (len(self.features) + 6 if self.features is not None else 1)
-        if prompt_length - end > chunk_size:
-            return None
         min_suffix = max(0, self.features_ready_at - end)
+        self.live_prefill = (end, min_suffix)
+        if self.parent_length or prompt_length - end > chunk_size:
+            return None
         self.parent_saved.copy_(self.live, non_blocking=True)
         if self.features is not None and min_suffix < len(self.features):
             self.parent_features[:end].copy_(self.features[:end], non_blocking=True)
@@ -350,8 +370,12 @@ class PromptCheckpoint:
     def begin(self, start, prompt_length=None, last_token_id=None, *, rewind_parent=False,
               draft_prefix_limit=None):
         self.features_ready_at = 0
+        live, self.live_prefill = self.live_prefill, None
         if start and not self.length:
-            raise RuntimeError("Prefix hit without a resident prompt checkpoint")
+            if (live is None or live[0] != start or prompt_length is None
+                    or prompt_length - start < max(1, live[1])):
+                raise RuntimeError("Prefix hit without a matching resident prefill boundary")
+            self.features_ready_at = start + live[1]
         # The scheduler already compared every ID up to start. A speculative
         # rewind can also land here when only the final input changed.
         replay_last = bool(start and start == self.length - 1 and (
