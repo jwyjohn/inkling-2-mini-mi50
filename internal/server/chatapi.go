@@ -7,7 +7,20 @@ import (
 	"time"
 
 	"inkling-2-mini/internal/model"
+	"inkling-2-mini/internal/ojson"
 )
+
+func (s *Server) chatPrompt(o *ojson.Object) ([]int32, chatTools, error) {
+	tools, err := requestTools(o)
+	if err != nil {
+		return nil, tools, err
+	}
+	prompt, err := renderChat(o, tools)
+	if err != nil {
+		return nil, tools, err
+	}
+	return s.Tok.Encode(prompt), tools, nil
+}
 
 func (s *Server) tokenize(w http.ResponseWriter, r *http.Request) {
 	o, err := readBody(w, r)
@@ -17,7 +30,7 @@ func (s *Server) tokenize(w http.ResponseWriter, r *http.Request) {
 	}
 	var ids []int32
 	if _, hasMsgs := o.Get("messages"); hasMsgs {
-		ids, err = s.chatPrompt(o)
+		ids, _, err = s.chatPrompt(o)
 	} else {
 		ids, err = s.promptTokens(o)
 	}
@@ -81,7 +94,7 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	prompt, err := s.chatPrompt(o)
+	prompt, tools, err := s.chatPrompt(o)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -97,34 +110,35 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	id := newID("chatcmpl-")
 	created := time.Now().Unix()
 	j := s.submit(r, g.request(prompt))
-	track := newTextTracker(s.Tok, g)
-
-	inklingThought := false
-	push := func(id int32) string {
-		if s.Tok.IsSpecial(id) {
-			switch string(s.Tok.TokenBytes(id)) {
-			case "<|content_thinking|>":
-				inklingThought = true
-				return ""
-			case "<|end_message|>":
-				if inklingThought {
-					inklingThought = false
-					return ""
-				}
-			}
-			return ""
+	out := newChatOutput(s.Tok, g, tools)
+	finish := func(result jobResult) (string, any, error) {
+		if result.err != nil {
+			return "", nil, result.err
 		}
-		return track.push(id)
+		if out.err != nil {
+			return "", nil, out.err
+		}
+		reason, stop := s.finishReason(result.res, out.track.hit != "")
+		if out.track.hit != "" {
+			stop = out.track.hit
+		}
+		if reason == "stop" && len(out.calls) > 0 {
+			reason = "tool_calls"
+		}
+		if tools.required && len(out.calls) == 0 && result.res != nil && result.res.StopToken == s.eos && out.track.hit == "" {
+			return "", nil, fmt.Errorf("model ended without the required tool call")
+		}
+		return reason, stop, nil
 	}
 	if !g.stream {
 		var reasoning, content strings.Builder
 		var ids []int32
 		var lps []chatContentLogprob
-		write := func(text string) {
-			if inklingThought {
-				reasoning.WriteString(text)
+		write := func(part chatPart) {
+			if part.field == "reasoning" {
+				reasoning.WriteString(part.text)
 			} else {
-				content.WriteString(text)
+				content.WriteString(part.text)
 			}
 		}
 		for st := range j.steps {
@@ -132,22 +146,22 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if g.logprobs >= 0 {
 				lps = append(lps, s.chatLogprob(st, g))
 			}
-			write(push(st.Token))
-			if track.hit != "" {
+			write(out.push(st.Token))
+			if out.track.hit != "" || out.err != nil {
 				j.cancel.Store(true)
 			}
 		}
-		write(track.flush())
+		write(out.flush())
 		result := <-j.done
-		if result.err != nil {
-			writeError(w, 500, result.err.Error())
+		reason, stopReason, err := finish(result)
+		if err != nil {
+			writeError(w, 500, err.Error())
 			return
 		}
-		reason, stopReason := s.finishReason(result.res, track.hit != "")
-		if track.hit != "" {
-			stopReason = track.hit
-		}
 		msg := map[string]any{"role": "assistant", "content": nil, "reasoning": nil}
+		if len(out.calls) > 0 {
+			msg["tool_calls"] = out.calls
+		}
 		if content.Len() > 0 {
 			msg["content"] = content.String()
 		}
@@ -190,20 +204,28 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	send(map[string]any{"role": "assistant", "content": ""}, nil, nil, nil, nil, 0)
 	n := 0
-	emit := func(text string, ids []int32, lp any) {
-		if text == "" && (ids == nil || (!g.tokenIDs && lp == nil)) {
+	emit := func(part chatPart, ids []int32, lp any) {
+		if part.call != nil {
+			call := struct {
+				Index int `json:"index"`
+				*toolCall
+			}{len(out.calls) - 1, part.call}
+			send(map[string]any{"tool_calls": []any{call}}, nil, nil, lp, ids, n)
 			return
 		}
-		field := "content"
-		if inklingThought && text != "" {
-			field = "reasoning"
+		if part.text == "" && (ids == nil || (!g.tokenIDs && lp == nil)) {
+			return
 		}
-		send(map[string]any{field: text}, nil, nil, lp, ids, n)
+		field := part.field
+		if field == "" {
+			field = "content"
+		}
+		send(map[string]any{field: part.text}, nil, nil, lp, ids, n)
 	}
 	for st := range j.steps {
 		n++
-		text := push(st.Token)
-		if track.hit != "" {
+		part := out.push(st.Token)
+		if out.track.hit != "" || out.err != nil {
 			j.cancel.Store(true)
 		}
 		var lp any
@@ -211,19 +233,15 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			lp = map[string]any{"content": []chatContentLogprob{s.chatLogprob(st, g)}}
 		}
 		ids := []int32{st.Token}
-
-		emit(text, ids, lp)
+		emit(part, ids, lp)
 	}
-	emit(track.flush(), nil, nil)
+	emit(out.flush(), nil, nil)
 	result := <-j.done
-	if result.err != nil {
-		sendSSE(w, f, map[string]any{"error": map[string]any{"message": result.err.Error(), "code": 500}})
+	reason, stopReason, err := finish(result)
+	if err != nil {
+		sendSSE(w, f, map[string]any{"error": map[string]any{"message": err.Error(), "code": 500}})
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		return
-	}
-	reason, stopReason := s.finishReason(result.res, track.hit != "")
-	if track.hit != "" {
-		stopReason = track.hit
 	}
 	send(map[string]any{}, reason, stopReason, nil, nil, n)
 	if g.includeUsage {

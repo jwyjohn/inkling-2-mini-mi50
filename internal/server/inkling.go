@@ -2,18 +2,16 @@ package server
 
 import (
 	"fmt"
-	"inkling-2-mini/internal/ojson"
 	"strconv"
 	"strings"
+
+	"inkling-2-mini/internal/ojson"
 )
 
-func (s *Server) chatPrompt(o *ojson.Object) ([]int32, error) {
+func renderChat(o *ojson.Object, tools chatTools) (string, error) {
 	messages := o.Arr("messages")
 	if len(messages) == 0 {
-		return nil, fmt.Errorf("messages is required")
-	}
-	if len(o.Arr("tools")) > 0 {
-		return nil, fmt.Errorf("Inkling chat supports text messages")
+		return "", fmt.Errorf("messages is required")
 	}
 	effort := "0.9"
 	v, _ := o.Get("reasoning_effort")
@@ -31,37 +29,59 @@ func (s *Server) chatPrompt(o *ojson.Object) ([]int32, error) {
 			var valid bool
 			effort, valid = levels[strings.TrimSpace(x)]
 			if !valid {
-				return nil, fmt.Errorf("unknown reasoning effort %q", x)
+				return "", fmt.Errorf("unknown reasoning effort %q", x)
 			}
 		case ojson.Number:
 			f, err := strconv.ParseFloat(string(x), 64)
 			if err != nil || f < 0 || f > .99 {
-				return nil, fmt.Errorf("invalid reasoning effort")
+				return "", fmt.Errorf("invalid reasoning effort")
 			}
 			effort = strconv.FormatFloat(f, 'f', -1, 64)
 		default:
-			return nil, fmt.Errorf("invalid reasoning effort")
+			return "", fmt.Errorf("invalid reasoning effort")
 		}
 	}
 	var buf strings.Builder
+	if len(tools.specs) > 0 {
+		buf.WriteString("<|message_system|>tool_declare<|content_xml|>")
+		buf.WriteString(ojson.Compact(tools.specs, true))
+		buf.WriteString("<|end_message|>")
+	}
+	callNames := make(map[string]string)
 	emitted := false
 	writeEffort := func() {
 		buf.WriteString("<|message_system|><|content_text|>Thinking effort level: " + effort + "<|end_message|>")
 		emitted = true
 	}
-	roles := map[string]string{"system": "<|message_system|>", "user": "<|message_user|>", "assistant": "<|message_model|>"}
+	roles := map[string]string{"system": "<|message_system|>", "user": "<|message_user|>", "assistant": "<|message_model|>", "tool": "<|message_tool|>"}
 	for _, v := range messages {
 		m, ok := v.(*ojson.Object)
 		if !ok {
-			return nil, fmt.Errorf("invalid message")
+			return "", fmt.Errorf("invalid message")
 		}
 		role := m.Str("role")
 		prefix, valid := roles[role]
-		if !valid || len(m.Arr("tool_calls")) != 0 {
-			return nil, fmt.Errorf("Inkling chat supports system, user and assistant text messages")
+		if !valid {
+			return "", fmt.Errorf("unknown message role %q", role)
 		}
 		if role != "system" && !emitted {
 			writeEffort()
+		}
+		calls := m.Arr("tool_calls")
+		if raw, _ := m.Get("tool_calls"); raw != nil && (calls == nil || role != "assistant") {
+			return "", fmt.Errorf("tool_calls must be an array on an assistant message")
+		}
+		if role == "tool" {
+			name := m.Str("name")
+			if name == "" {
+				if id := m.Str("tool_call_id"); id != "" {
+					name = callNames[id]
+					if name == "" {
+						return "", fmt.Errorf("unknown tool_call_id %q", id)
+					}
+				}
+			}
+			prefix += name
 		}
 		if role == "assistant" {
 			prefix += m.Str("name")
@@ -82,7 +102,7 @@ func (s *Server) chatPrompt(o *ojson.Object) ([]int32, error) {
 		c, _ := m.Get("content")
 		switch x := c.(type) {
 		case string:
-			if x != "" || reasoning == "" {
+			if x != "" || role != "assistant" || (reasoning == "" && len(calls) == 0) {
 				write("<|content_text|>", x)
 			}
 		case []ojson.Value:
@@ -92,23 +112,31 @@ func (s *Server) chatPrompt(o *ojson.Object) ([]int32, error) {
 					write("<|content_text|>", v)
 				case *ojson.Object:
 					if kind := v.Str("type"); kind != "" && kind != "text" && kind != "input_text" {
-						return nil, fmt.Errorf("unsupported content part %s", kind)
+						return "", fmt.Errorf("unsupported content part %s", kind)
 					}
 					write("<|content_text|>", v.Str("text"))
 				default:
-					return nil, fmt.Errorf("invalid content")
+					return "", fmt.Errorf("invalid content")
 				}
 			}
 		case nil:
 		default:
-			return nil, fmt.Errorf("invalid content")
+			return "", fmt.Errorf("invalid content")
 		}
 		if role == "assistant" {
+			for _, call := range calls {
+				if err := appendPastCall(&buf, call, m.Str("name"), callNames); err != nil {
+					return "", err
+				}
+			}
 			buf.WriteString("<|content_model_end_sampling|>")
 		}
 	}
 	if !emitted {
 		writeEffort()
 	}
-	return s.Tok.Encode(buf.String()), nil
+	if tools.required {
+		buf.WriteString("<|message_model|>" + tools.forcedName + "<|content_invoke_tool_json|>" + tools.callPrefix())
+	}
+	return buf.String(), nil
 }
