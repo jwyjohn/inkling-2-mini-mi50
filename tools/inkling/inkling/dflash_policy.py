@@ -174,13 +174,20 @@ class VerificationPolicy:
         # A fully accepted block emits a bonus. Omitting its tail only costs
         # another step if the target also accepts the first omitted candidate.
         full = len(survival)
+        seconds_per_token = self.fresh_seconds / self.fresh_tokens if self.fresh_samples >= 8 else None
         best, saving = full, 0.
-        for depth in range(4, full):
+        for depth in range(1 if full < 4 and seconds_per_token is not None else 4, full):
             # Stay in the same verifier geometry and 64-key KV partition.
             if (anchor + depth) // 64 != (anchor + full) // 64:
                 continue
-            recovery = self._fresh_draft + self._scheduler + self.costs[full - depth - 1]
-            net = self.costs[full] - self.costs[depth] - survival[depth] * recovery
+            if seconds_per_token is not None:
+                # Each omitted matching edge costs one emitted token. Price
+                # those tokens at this conversation's modeled fresh-block rate.
+                loss = sum(survival[depth:]) * seconds_per_token
+            else:
+                recovery = self._fresh_draft + self._scheduler + self.costs[full - depth - 1]
+                loss = survival[depth] * recovery
+            net = self.costs[full] - self.costs[depth] - loss
             if net > saving:
                 best, saving = depth, net
         return best
