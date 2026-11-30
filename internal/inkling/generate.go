@@ -15,6 +15,7 @@ import (
 type promptBoundary struct {
 	length, written int
 	winner          int32
+	history         []draftStep
 }
 
 type session struct {
@@ -66,6 +67,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 	}
 	parent := old.parent
+	var steps []draftStep
 	hit, inherited := 0, 0
 	winner := old.winner
 	replay := common == n && n == old.prompt
@@ -73,9 +75,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	limit := min(common, n-1)
 	switch {
 	case replay:
+		steps = old.history
 		hit, inherited = n, old.promptWritten
 		e.snapshot(n, e.currentSnapshot, true)
 	case parentReplay:
+		steps = parent.history
 		hit, inherited = n, parent.written
 		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
 		e.snapshot(n, e.currentSnapshot, true)
@@ -101,7 +105,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		// The new child will be saved into the other bank. Global KV up to
 		// the parent remains valid while the child appends beyond that prefix.
 		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
-		parent = promptBoundary{old.prompt, old.promptWritten, old.winner}
+		parent = promptBoundary{length: old.prompt, written: old.promptWritten, winner: old.winner, history: old.history}
 	} else if hit < parent.length {
 		parent = promptBoundary{}
 	}
@@ -198,10 +202,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	promptWritten := max(n, inherited)
 	written := promptWritten
 
-	var steps []draftStep
-	if replay && !parentReplay {
-		steps = old.history
-	}
+	stops := stopKey(req)
 	var memo *draftStep
 	prevAnchor := n - 1
 	draft := old.draft
@@ -258,11 +259,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			memo = nil
 			if anchor-n < 2048 {
 				sampled := tokens[prevAnchor+1:]
-				if round < len(steps) && !steps[round].matches(anchor, sampled, limit, req) {
+				if round < len(steps) && !steps[round].matches(anchor, sampled, limit, stops) {
 					steps = steps[:round]
 				}
 				if round == len(steps) {
-					steps = append(steps, draftStep{anchor: anchor, limit: limit, sampled: slices.Clone(sampled), stops: stopKey(req), rejected: -1})
+					steps = append(steps, draftStep{anchor: anchor, limit: limit, sampled: slices.Clone(sampled), stops: stops, rejected: -1})
 				}
 				memo = &steps[round]
 			}
@@ -289,19 +290,23 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 					}
 				}
 				if rank < 0 {
-					var err error
-					prepareContext(anchor)
 					if memo != nil && memo.lattice != nil {
 						lattice = *memo.lattice
+						res.DraftLatticeHits++
 					} else {
+						// Only the proposer reads draft KV. A later miss
+						// installs its window from verified target features.
+						prepareContext(anchor)
+						var err error
 						lattice, err = e.lattice(anchor, tokens[anchor], limit)
-						if err == nil && memo != nil {
+						if err != nil {
+							return nil, err
+						}
+						res.DraftLatticeBuilds++
+						if memo != nil {
 							saved := lattice
 							memo.lattice = &saved
 						}
-					}
-					if err != nil {
-						return nil, err
 					}
 					latticeStart, available, off = anchor, limit, 0
 					path, confidence = lattice.path(0, 0, limit)
@@ -396,8 +401,8 @@ func stopKey(r *model.Request) []int32 {
 	slices.Sort(ids)
 	return ids
 }
-func (d *draftStep) matches(anchor int, sampled []int32, limit int, r *model.Request) bool {
-	return d.anchor == anchor && d.limit == limit && slices.Equal(d.sampled, sampled) && slices.Equal(d.stops, stopKey(r))
+func (d *draftStep) matches(anchor int, sampled []int32, limit int, stops []int32) bool {
+	return d.anchor == anchor && d.limit == limit && slices.Equal(d.sampled, sampled) && slices.Equal(d.stops, stops)
 }
 func (d *draftStep) trim(path []int32) []int32 {
 	keep := len(path)

@@ -43,8 +43,9 @@ type Result struct {
 	DecodeTime   time.Duration
 
 	// DSpark rounds of this request: drafts accepted and tokens verified over them.
-	Rounds, Accepted, Verified         int
-	DraftWindowReused, DraftWindowRows int // first DFlash2 context window in this request
+	Rounds, Accepted, Verified           int
+	DraftWindowReused, DraftWindowRows   int // first DFlash2 context window installed in this request
+	DraftLatticeHits, DraftLatticeBuilds int // exact history lookups and new proposer runs
 }
 
 // sequence tracks the active request's blocks.

@@ -1,0 +1,113 @@
+{
+  "previous_commit": "6cbb3990b843e99e32f50dd17ad7243e57b1a2de",
+  "previous_image": "sha256:29124506ed0afa4d4342dfb1598b706592c84c983672fa17ee67d88828541a7a",
+  "image": "sha256:b5d84c8ee11584f6592ba8197e1355392d05227b96ca6b379f114b78a6e63151",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One session with four successive requests per build. Single MI50 KFD queue, mounted W8A8 target and FP16 DFlash2, seed 20261127, temperature 1, top-p 0.9. The 8192-token MATH-500 #133 turn allows 512 output tokens. The 8229-token follow-up requests one token. The parent replay requests top-three logprobs. The final replay reduces the limit to 24 and returns top-three logprobs. Prefill counts uncached input; decode excludes the first token. Each time is one observation.",
+  "requests": {
+    "cold": {
+      "prompt_tokens": 8192,
+      "cached_tokens": 0,
+      "output_tokens": 156,
+      "previous_prefill_tps": 2244.5,
+      "prefill_tps": 2242.22,
+      "previous_decode_tps": 104.49,
+      "decode_tps": 104.25,
+      "rounds": 35,
+      "proposed": 199,
+      "accepted": 120,
+      "previous_first_draft_window": [
+        0,
+        2048
+      ],
+      "first_draft_window": [
+        0,
+        2048
+      ],
+      "cached_lattices": 0,
+      "built_lattices": 33,
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "800687cc7b684315d8ee7420e60d55b9280a9fb18da8c42725c02fee63b8894f",
+      "answer": "\\boxed{120^\\circ}"
+    },
+    "child": {
+      "prompt_tokens": 8229,
+      "cached_tokens": 8192,
+      "output_tokens": 1,
+      "previous_prefill_tps": 265.83,
+      "prefill_tps": 265.22,
+      "previous_decode_tps": 0.0,
+      "decode_tps": 0.0,
+      "rounds": 0,
+      "proposed": 0,
+      "accepted": 0,
+      "previous_first_draft_window": [
+        0,
+        0
+      ],
+      "first_draft_window": [
+        0,
+        0
+      ],
+      "cached_lattices": 0,
+      "built_lattices": 0,
+      "prompt_ids_sha256": "d107dd6c277f392a1dcafae5bde6e6c75c83ae98615d075ac0fd8261ac518498",
+      "output_ids_sha256": "a1184e024a6de78069620f168b1cecd68e1418271d57cec40f7fd1fe368b8840"
+    },
+    "parent": {
+      "prompt_tokens": 8192,
+      "cached_tokens": 8192,
+      "output_tokens": 156,
+      "previous_prefill_tps": 0.0,
+      "prefill_tps": 0.0,
+      "previous_decode_tps": 90.81,
+      "decode_tps": 98.95,
+      "rounds": 35,
+      "proposed": 199,
+      "accepted": 120,
+      "previous_first_draft_window": [
+        2048,
+        2048
+      ],
+      "first_draft_window": [
+        0,
+        0
+      ],
+      "cached_lattices": 33,
+      "built_lattices": 0,
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "800687cc7b684315d8ee7420e60d55b9280a9fb18da8c42725c02fee63b8894f",
+      "identical_scored_positions": 156,
+      "answer": "\\boxed{120^\\circ}"
+    },
+    "partial": {
+      "prompt_tokens": 8192,
+      "cached_tokens": 8192,
+      "output_tokens": 24,
+      "previous_prefill_tps": 0.0,
+      "prefill_tps": 0.0,
+      "previous_decode_tps": 83.86,
+      "decode_tps": 83.54,
+      "rounds": 6,
+      "proposed": 30,
+      "accepted": 16,
+      "previous_first_draft_window": [
+        2048,
+        2048
+      ],
+      "first_draft_window": [
+        2029,
+        2048
+      ],
+      "cached_lattices": 4,
+      "built_lattices": 2,
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "af080e4d009a7c92f3b7af347d3cbfe60bb61ac49e5aa01e9a554955710551c5",
+      "identical_scored_positions": 24
+    }
+  },
+  "archive_sha256": "b550f0c11c5f12a078596a23acdbf8d46904d477dba4142ac5895d12cd87a4d6"
+}
