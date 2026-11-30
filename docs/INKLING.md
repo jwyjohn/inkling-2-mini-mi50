@@ -64,6 +64,10 @@ The vLLM worker keeps the parent's DFlash2 candidate history alongside its promp
 
 In one 8K MATH-500 conversation, a one-token follow-up reused the original 8,192 positions. Returning to the parent then ran zero draft blocks, down from 31. Both versions ran 31 target verification blocks and produced the same 152 tokens. Parent replay decode increased from 124.23 to 149.39 tok/s. Cold prefill/decode measured 2,172.27/124.53 and 2,164.01/124.48 tok/s respectively. [Paired vLLM replay measurements](../benchmarks/inkling-2-mini_vllm_parent.json)
 
+With DFlash2 active, an ordinary sampled prefill of 9 to 31 input rows can use the existing verifier backbone in consecutive groups of up to eight. Each group writes target KV, convolution history and draft features on the same stream. Only the final hidden row needs vocabulary scores. Requests for prompt logprobs retain the full-row path.
+
+On a follow-up containing the full assistant reasoning, 8,343 of 8,369 input tokens hit the cache. The 26 remaining rows ran in groups of 8, 8, 8 and 2. After the logprobs path had been used once on each server, follow-up prefill fell from 175.85 to 134.88 ms and wall time from 679.87 to 638.78 ms. Both builds produced the same 58 tokens. The previous vLLM build and the grouped build had identical top-three order at 41 of 58 positions. The grouped vLLM and Go/KFD controls agreed on all 58 top-three orders, with a maximum common logprob difference of 0.00000191. [Short follow-up timings and score comparison](../benchmarks/inkling-2-mini_vllm_short_prefill.json)
+
 To prepare the vLLM target mount from the official snapshot, choose an empty output directory and run the following once. The target and draft revisions are listed below. The same W8A8 directory can be passed to the Go pack exporter.
 
 ```bash

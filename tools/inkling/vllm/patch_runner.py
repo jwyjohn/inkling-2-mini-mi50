@@ -238,10 +238,12 @@ s = s.replace(old, """            # Synchronous single-stream positions start at
                     and num_reqs == 1 and input_ids is not None and not self.num_prompt_logprobs
                     and not self.is_pooling_model and not self.broadcast_pp_output
                     and logits_indices.shape[0] == 1
-                    and input_ids.shape[0] == num_tokens_unpadded >= 32):
+                    and input_ids.shape[0] == num_tokens_unpadded
+                    and (num_tokens_unpadded >= 32 or
+                         (self.speculative_config is not None and num_tokens_unpadded > 8))):
                 history_only = False
                 prompt_remaining = 0
-                if (not self.use_async_scheduling
+                if (num_tokens_unpadded >= 32 and not self.use_async_scheduling
                         and self.model_config.enforce_eager and self.discard_request_mask.np[0]
                         and not self.input_batch.generators and not scheduler_output.has_structured_output_requests
                         and not envs.VLLM_COMPUTE_NANS_IN_LOGITS):

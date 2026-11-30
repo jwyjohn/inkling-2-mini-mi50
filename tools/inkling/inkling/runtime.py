@@ -2097,9 +2097,29 @@ class Engine:
         return empty
 
     def prefill_last_token(self, ids, positions, *, sequence_start=None):
-        """Prefill one unpadded sequence and project its last row on the resident grid."""
-        if self.prefill_head is None or not COMPACT_PREFILL_MIN_ROWS <= len(ids) <= self.chunk or len(positions) != len(ids):
-            raise ValueError(f"compact sampled prefill requires one complete chunk of at least {COMPACT_PREFILL_MIN_ROWS} rows")
+        """Commit one unpadded prompt chunk and score its last token."""
+        rows = len(ids)
+        if self.prefill_head is None or not 8 < rows <= self.chunk or len(positions) != rows:
+            raise ValueError("sampled prefill requires a complete chunk of at least nine rows")
+        if rows < COMPACT_PREFILL_MIN_ROWS:
+            if self.block_verify is None or not self.verify_weights:
+                hidden = self.forward(ids, positions, sequence_start=sequence_start)[-1:]
+                return hidden, self.logits(hidden)
+            self._track_feature_sequence(positions, sequence_start)
+            ids = ids.to(torch.int32).contiguous()
+            positions = positions.to(torch.int64).contiguous()
+            # The resident verifier supports up to eight real positions. Each
+            # launch sees the preceding group's KV and feature writes in order.
+            scratch = torch.empty((8, H), device=ids.device, dtype=torch.float32)
+            for start in range(0, rows, 8):
+                group = ids[start:start + 8]
+                pos = positions[start:start + 8]
+                if len(group) == 1:
+                    return self.decode_token(group, pos, sequence_start=False)
+                hidden = scratch[:len(group)]
+                self.launch(self.verify, group, pos, hidden)
+            last = hidden[-1:]
+            return last, self.logits(last)
         self._track_feature_sequence(positions, sequence_start)
         out = torch.empty((1, H + VOCAB + 1), device=ids.device, dtype=torch.float32)
         self.launch(self.main, ids.to(torch.int32).contiguous(), positions.to(torch.int64).contiguous(),
