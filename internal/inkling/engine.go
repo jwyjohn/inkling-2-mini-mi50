@@ -87,7 +87,7 @@ func Open(dir string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	symbols := map[string]string{"decode": "engineILb1ELi0ELb1ELb0ELb1ELb1", "full": "engineILb0ELi0ELb0ELb0ELb0ELb0", "prefill": "engineILb0ELi0ELb0ELb1", "blit": "blit"}
+	symbols := map[string]string{"decode": "engineILb1ELi0ELb1ELb0ELb1ELb1", "prefill": "engineILb0ELi0ELb0ELb1", "blit": "blit"}
 	for n := 1; n <= 8; n++ {
 		if n == 1 {
 			symbols["short1"] = "engineILb1ELi0ELb1ELb0ELb0ELb0"
@@ -270,6 +270,13 @@ type targetArgs struct {
 	IDs, Positions, Output, Barrier, Trace, Next, Head, Winners, Selected uint64
 }
 
+func (e *Engine) dispatchShort(name string, a targetArgs) {
+	a.Barrier = e.slots["decode_flags"] + uint64(e.bank*240)
+	e.bank ^= 1
+	a.Next = e.slots["decode_flags"] + uint64(e.bank*240)
+	e.dispatch(name, 60, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
+}
+
 func (e *Engine) target(prog string, ids []int32, start int, history bool, promptOutput uint64) (int32, error) {
 	n := len(ids)
 	// Keep the IDs and positions read throughout the resident grid in local VRAM.
@@ -280,16 +287,33 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 		positions[i] = int64(start + i)
 	}
 	e.copy(e.metadata.VA, e.deviceMetadata.VA, posOffset+uint64(n*8))
-	a := targetArgs{Program: e.slots[prog], Count: int32(e.p.Programs[prog]), Rows: int32(n), IDs: e.deviceMetadata.VA, Positions: e.deviceMetadata.VA + posOffset, Output: e.out.VA}
-	fusedHead := prog == "main" && n >= 32 || prog == "decode" || prog == "greedy"
+	a := targetArgs{Rows: int32(n), IDs: e.deviceMetadata.VA, Positions: e.deviceMetadata.VA + posOffset, Output: e.out.VA}
+	bulk := prog == "main" && n >= 32
+	if prog == "main" && !bulk {
+		// The compact grid requires 32 real rows. Submit shorter prompts
+		// through the verifier backbone on the same ordered queue. Each
+		// group shares the KV and feature rings with the one that follows.
+		a.Program, a.Count = e.slots["verify"], int32(e.p.Programs["verify"])
+		for n > 8 {
+			a.Rows = 8
+			e.dispatchShort("short8", a)
+			a.IDs += 8 * 4
+			a.Positions += 8 * 8
+			n -= 8
+		}
+		a.Rows = int32(n)
+		prog = "verify"
+		if n == 1 {
+			prog = "decode"
+		}
+	}
+	a.Program, a.Count = e.slots[prog], int32(e.p.Programs[prog])
+	fusedHead := bulk || prog == "decode" || prog == "greedy"
 	if promptOutput != 0 && fusedHead {
-		// Write the sampled prefill or single-row prompt straight into its
-		// checkpoint. Subsequent decode steps use the ordinary output buffer.
 		a.Output = promptOutput
 	}
-	name, groups := "full", 60
-	if prog == "main" && n >= 32 {
-		name, groups = "prefill", e.p.PrefillGrid
+	signal := e.signal
+	if bulk {
 		a.Barrier = e.slots["prefill_counter"]
 		if history {
 			a.Count = int32(e.p.HistoryCount)
@@ -298,26 +322,17 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 			a.Head = e.slots["decode"] + uint64(e.p.Programs["decode"]-1)*96
 			a.Winners = e.slots["prefill_winners"]
 		}
-	} else if n <= 8 {
-		name = fmt.Sprintf("short%d", n)
+		e.dispatch("prefill", e.p.PrefillGrid, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
+		signal = e.prefillSignal
+	} else {
+		name := fmt.Sprintf("short%d", n)
 		if prog == "greedy" || prog == "decode" {
 			name = "decode"
 		}
-		a.Barrier = e.slots["decode_flags"] + uint64(e.bank*240)
-		e.bank ^= 1
-		a.Next = e.slots["decode_flags"] + uint64(e.bank*240)
 		if prog == "block_verify" && !e.scores {
 			a.Selected = e.winner.VA
 		}
-	} else {
-		clear(e.stage.Bytes()[:8])
-		e.copy(e.stage.VA, e.slots["barrier"], 8)
-		a.Barrier = e.slots["barrier"]
-	}
-	e.dispatch(name, groups, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
-	signal := e.signal
-	if prog == "main" && n >= 32 {
-		signal = e.prefillSignal
+		e.dispatchShort(name, a)
 	}
 	if prog == "block_verify" && e.scores {
 		// The full verifier writes contiguous hidden rows, then FP32 logits,
@@ -340,10 +355,8 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 	// The small prefill returns hidden rows. Apply the release language-model
 	// head only to its last row, then transfer the logits for greedy selection.
 	h := e.out.VA + uint64((n-1)*hidden*4)
-	b := targetArgs{Program: e.slots["lm"], Count: int32(e.p.Programs["lm"]), Rows: 1, IDs: h, Output: e.stage.VA, Barrier: e.slots["decode_flags"] + uint64(e.bank*240)}
-	e.bank ^= 1
-	b.Next = e.slots["decode_flags"] + uint64(e.bank*240)
-	e.dispatch("short1", 60, 1, 256, unsafe.Pointer(&b), unsafe.Sizeof(b))
+	b := targetArgs{Program: e.slots["lm"], Count: int32(e.p.Programs["lm"]), Rows: 1, IDs: h, Output: e.stage.VA}
+	e.dispatchShort("short1", b)
 	if promptOutput != 0 {
 		e.copy(e.stage.VA, promptOutput+hidden*4, vocab*4)
 	}

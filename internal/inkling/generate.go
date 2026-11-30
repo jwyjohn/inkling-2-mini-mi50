@@ -141,15 +141,6 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		featuresReadyAt := 0
 		for at := hit; at < n; {
 			end := min(at+e.p.Chunk, n)
-			program := "main"
-			switch {
-			case end-at == 1:
-				// A single-row prompt still needs its full distribution for a
-				// later replay with new sampling parameters.
-				program = "decode"
-			case end-at <= 8:
-				program = "verify"
-			}
 			var err error
 			// The tail after the last target KV write contains two four-tap
 			// convolutions and a draft feature capture. Their effect must have
@@ -168,7 +159,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			case saveChunk && end >= featuresReadyAt:
 				promptOutput = e.parentSnapshot.output
 			}
-			winner, err = e.target(program, tokens[at:end], at, historyOnly, promptOutput)
+			winner, err = e.target("main", tokens[at:end], at, historyOnly, promptOutput)
 			if err != nil {
 				return nil, err
 			}
