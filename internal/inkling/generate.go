@@ -12,8 +12,21 @@ import (
 
 type promptBoundary struct {
 	length, written int
+	minSuffix       int // rows needed after a KV-only chunk to rebuild the final features
 	winner          int32
 	history         draftHistory
+}
+
+func (p promptBoundary) canResume(common, length int) bool {
+	return p.length > 0 && common >= p.length && length-p.length >= p.minSuffix
+}
+
+func (p promptBoundary) savedFeatureRows() int {
+	// An eligible suffix of this length overwrites every feature ring slot.
+	if p.minSuffix >= featureRows {
+		return 0
+	}
+	return min(p.length, featureRows)
 }
 
 type session struct {
@@ -27,11 +40,11 @@ type session struct {
 }
 
 func (e *Engine) ResetCache() { e.cache = session{} }
-func (e *Engine) snapshot(n int, bank snapshotBuffers, restore bool) {
+func (e *Engine) snapshot(rows int, bank snapshotBuffers, restore bool) {
 	slot := e.p.Slots["live"]
 	for _, part := range []struct{ src, dst, size uint64 }{
 		{e.slots["live"], bank.state, e.p.Buffers[slot[0]].Size - slot[1]},
-		{e.slots["features"], bank.features, uint64(min(n, featureRows) * 4 * hidden * 2)},
+		{e.slots["features"], bank.features, uint64(min(rows, featureRows) * 4 * hidden * 2)},
 	} {
 		src, dst := part.src, part.dst
 		if restore {
@@ -66,7 +79,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	hit, inherited := 0, 0
 	winner := old.winner
 	replay := common == n && n == old.prompt
-	parentReplay := common == n && n == parent.length
+	parentHit := parent.canResume(common, n)
+	parentReplay := parentHit && n == parent.length
 	limit := min(common, n-1)
 	switch {
 	case replay:
@@ -86,15 +100,15 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	case old.prompt > 0 && limit >= max(1, old.promptWritten-8):
 		hit = min(old.prompt, limit)
 		inherited = old.promptWritten
-		if parent.length > 0 && hit == parent.length {
+		if parentHit && hit == parent.length {
 			inherited = parent.written
-			e.snapshot(parent.length, e.parentSnapshot, true)
+			e.snapshot(parent.savedFeatureRows(), e.parentSnapshot, true)
 		} else {
 			e.snapshot(old.prompt, e.currentSnapshot, true)
 		}
-	case parent.length > 0 && limit >= parent.length:
+	case parentHit:
 		hit, inherited = parent.length, parent.written
-		e.snapshot(parent.length, e.parentSnapshot, true)
+		e.snapshot(parent.savedFeatureRows(), e.parentSnapshot, true)
 	}
 	if !replay && old.prompt > 0 && hit >= old.prompt {
 		// The new child will be saved into the other bank. Global KV up to
@@ -124,12 +138,9 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		return step
 	}
 	if !replay {
+		featuresReadyAt := 0
 		for at := hit; at < n; {
 			end := min(at+e.p.Chunk, n)
-			var promptOutput uint64
-			if end == n {
-				promptOutput = e.currentSnapshot.output
-			}
 			program := "main"
 			switch {
 			case end-at == 1:
@@ -144,9 +155,26 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			// convolutions and a draft feature capture. Their effect must have
 			// aged out before the first DFlash proposal consumes the ring.
 			historyOnly := n-end >= featureRows+6
+			if historyOnly {
+				featuresReadyAt = end + featureRows + 6
+			}
+			// An empty parent bank can hold the boundary before the final
+			// chunk. Keep the cold request's chunk sizes and instruction counts.
+			saveChunk := parent.length == 0 && end < n && n-end <= e.p.Chunk
+			var promptOutput uint64
+			switch {
+			case end == n:
+				promptOutput = e.currentSnapshot.output
+			case saveChunk && end >= featuresReadyAt:
+				promptOutput = e.parentSnapshot.output
+			}
 			winner, err = e.target(program, tokens[at:end], at, historyOnly, promptOutput)
 			if err != nil {
 				return nil, err
+			}
+			if saveChunk {
+				parent = promptBoundary{length: end, written: max(inherited, end), minSuffix: max(0, featuresReadyAt-end), winner: winner}
+				e.snapshot(parent.savedFeatureRows(), e.parentSnapshot, false)
 			}
 			at = end
 		}
