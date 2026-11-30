@@ -1,8 +1,7 @@
 """Cross-request reuse of one MI50 sequence's resident causal state."""
 
-# A 32-row compact prefill can save 29 rewind positions plus the three
-# preceding convolution taps. The target verifier still accepts up to eight rows.
-DFLASH_SESSION_REWIND = 32 - 3
+# One 64-row projection tile holds the rewind positions and three causal taps.
+DFLASH_SESSION_REWIND = 64 - 3
 
 
 class SessionPrefix:

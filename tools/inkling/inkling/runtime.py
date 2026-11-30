@@ -1147,7 +1147,7 @@ class Schedule:
         local_kv_projections = []
         local_projection_strips = set()
         rewind = (getattr(self.engine, "projection_rewind", False)
-                  and self.engine.conv_span <= COMPACT_PREFILL_MIN_ROWS)
+                  and self.engine.conv_span <= 64)
         if (band_experts and getattr(self.engine, "projected_local_kv", False)
                 and (self.engine.conv_span == 3 or rewind)):
             uses = Counter(v for *_, args in self.code for v in args[1:] if isinstance(v, Temp))
@@ -1423,7 +1423,8 @@ class Schedule:
             if v in output_conv_tails:
                 # The ordinary small grid writes dense rows. Compact prefill
                 # stores three raw projections per tile plus the rollback tail.
-                limit = max(COMPACT_PREFILL_MIN_ROWS - 1, 3 * ((chunk + 63) // 64) + self.engine.conv_span - 3)
+                limit = max(COMPACT_PREFILL_MIN_ROWS - 1, self.engine.conv_span - 1,
+                            3 * ((chunk + 63) // 64) + self.engine.conv_span - 3)
             if v in local_projection_strips:
                 # Short calls use dense rows. Larger calls only export the
                 # first four and last three rows of each 64-position GEMM tile.
@@ -1571,6 +1572,16 @@ class Schedule:
             )
         self.arena = arena
         self.binary = torch.frombuffer(packed, dtype=torch.uint8).cuda()
+        self.short_prefill_binary = None
+        if output_conv_tails and self.engine.conv_span > COMPACT_PREFILL_MIN_ROWS:
+            # The fused output projection exports a full ring. For a shorter
+            # chunk, write dense projected rows and let ConvState update only
+            # the slots actually present. Both programs share the same arena.
+            short_program = bytearray(packed)
+            for i, (op, _, _, _, args) in enumerate(self.code):
+                if OPS[op] == "ConvState" and len(args) > 6 and args[1] in output_conv_tails:
+                    struct.pack_into("<Q", short_program, i * struct.calcsize("<4i10Q") + struct.calcsize("<4i6Q"), 0)
+            self.short_prefill_binary = torch.frombuffer(short_program, dtype=torch.uint8).cuda()
         self.count = len(self.code)
 
 
@@ -2025,8 +2036,11 @@ class Engine:
                    and self.prefill_grid)
         counter = getattr(self, "prefill_counter", None) if compact else None
         barrier = self.barrier if counter is None else counter
+        program = schedule.binary
+        if compact and rows < self.conv_span and schedule.short_prefill_binary is not None:
+            program = schedule.short_prefill_binary
         args = (
-            schedule.binary.data_ptr(),
+            program.data_ptr(),
             self.prefill_kv_prefix_count if history_only and self.features is not None else schedule.count,
             rows,
             src.data_ptr(),
