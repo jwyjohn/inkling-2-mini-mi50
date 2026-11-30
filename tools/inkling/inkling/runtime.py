@@ -1587,7 +1587,8 @@ def map_host_int32(lib, shape):
 
 
 class Engine:
-    def __init__(self, directory, max_len, chunk, draft_block=0, *, synchronous_readback=False, prefix_caching=False):
+    def __init__(self, directory, max_len, chunk, draft_block=0, *, synchronous_readback=False,
+                 prefix_caching=False, prompt_rewind=0):
         device = torch.cuda.get_device_properties(torch.cuda.current_device())
         if (
             device.gcnArchName.split(":")[0] != "gfx906"
@@ -1599,9 +1600,10 @@ class Engine:
             raise ValueError("INKLING_PREFILL_PV_BITS must be 8 or 16")
         self.byte_prefill_pv = pv_bits == "8"
         self.max_len, self.chunk = max_len, chunk
-        self.conv_span = 3 + draft_block
+        rewind = max(draft_block, prompt_rewind)
+        self.conv_span = 3 + rewind
         self.features = (
-            torch.empty((2048 + draft_block, 4, H), dtype=torch.float16, device="cuda")
+            torch.empty((2048 + rewind, 4, H), dtype=torch.float16, device="cuda")
             if draft_block
             else None
         )

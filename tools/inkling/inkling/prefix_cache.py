@@ -1,5 +1,9 @@
 """Cross-request reuse of one MI50 sequence's resident causal state."""
 
+# A 32-row compact prefill can save 29 rewind positions plus the three
+# preceding convolution taps. The target verifier still accepts up to eight rows.
+DFLASH_SESSION_REWIND = 32 - 3
+
 
 class SessionPrefix:
     """Scheduler-side ownership and exact token identity for the worker's one slot."""
@@ -99,9 +103,8 @@ class SessionPrefix:
         live = len(self.tokens)
         if limit >= live and ids[:live] == self.tokens:
             return live
-        # The convolution and draft feature rings have eight spare rows. Only
-        # the writes that actually occurred (including rejected proposals)
-        # determine how much of the committed output can still be rewound.
+        # Rejected proposals also write physical ring slots. Count those
+        # writes when finding the oldest restorable committed position.
         first_live = max(self.prompt_end + 1, self.written_end - self.rewind)
         live_end = min(limit, live)
         if first_live < live and first_live <= live_end and ids[:first_live] == self.tokens[:first_live]:

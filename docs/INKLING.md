@@ -64,8 +64,8 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 
 | Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Measured vLLM image and results |
 | ---: | ---: | ---: | ---: | --- |
-| 8,192 | 152 | 2,176.04 | 125.45 | [358c1cb37a7f](../benchmarks/inkling-2-mini_vllm_verify_inputs.json) |
-| 32,768 | 150 | 2,011.67 | 109.56 | [0decaa9300a3](../benchmarks/inkling-2-mini_vllm_chunk_checkpoint.json) |
+| 8,192 | 152 | 2,180.89 | 125.40 | [c26494dff824](../benchmarks/inkling-2-mini_vllm_stop_replay.json) |
+| 32,768 | 150 | 2,011.34 | 110.44 | [d127c9cb9a87](../benchmarks/inkling-2-mini_vllm_tail_rewind.json) |
 | 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
 
 For synchronous DFlash2 decode, the vLLM worker uploads the token IDs, sequence lengths, discard flag and draft counts together. It takes consecutive positions from a device table. The normal prefill path uses the same input buffers. On the paired 8K chat request, cold decode moved from 123.97 to 125.45 tok/s and exact-prompt replay from 149.28 to 150.74 tok/s. Both builds returned the same 152 tokens on each request and accepted 120 proposals in 31 rounds. In an isolated MI50 timing of 24 input preparations per path, the median time including synchronization fell from 167.7 to 43.4 microseconds. [Verification input measurements](../benchmarks/inkling-2-mini_vllm_verify_inputs.json)
@@ -85,6 +85,10 @@ An exact request capped at one output token can read the current or parent promp
 In an 8K conversation, the client read the first token with top-three logprobs, then sent a follow-up containing the assistant's reasoning and visible answer. The follow-up reused 8,343 of 8,369 prompt tokens, up from 8,192. Prefill took 134.22 ms compared with 201.82 ms. All 58 output IDs agreed across builds. The ordered top three agreed at 42 of 58 positions with the previous build, which recomputed 177 prompt rows. Every reported score matched an earlier run that computed the same 26 rows. Reading the parent and then reading the follow-up's first token took 23.00 ms and 22.45 ms respectively. The previous build took 29.19 ms and 225.36 ms. [Checkpoint read measurements and score comparisons](../benchmarks/inkling-2-mini_vllm_checkpoint_read.json)
 
 For a 32,768-token MATH-500 prompt, changing “largest” to “smallest” left 32,752 common input tokens. The edited request reused 24,576 tokens and computed the final 8,192. Prefill took 4.902 s, down from 16.821 s, and end-to-end latency fell from 19.673 s to 7.759 s. Both builds returned the same 184 output tokens and identical top-three logprobs. Edited decode was 64.61 tok/s on both. [Paired vLLM edit measurements](../benchmarks/inkling-2-mini_vllm_chunk_checkpoint.json)
+
+The vLLM DFlash2 worker now retains 29 positions for rewinding the current prompt checkpoint or live continuation. Its convolution rings hold 32 rows including the three preceding taps, and its feature ring holds 2,077 rows including the 2,048 needed by DFlash2. The scheduler counts rejected speculative writes when computing the earliest usable position. The default worker reported 29.99 GiB of model-load memory, up from 29.91 GiB.
+
+On the same 32K edit, the worker reused all 32,752 common tokens. Computing the 16 new positions took 0.987 s including the first scored sample. The complete response took 3.929 s and answered 60°. An independent run first prefilled the shared prefix from an empty cache, then appended the same 16 positions. All 183 output IDs and their top-three logprobs matched the rewind exactly. The earlier 8,192-row edit shared the first 14 output IDs with these two runs and reached the same answer in 184 tokens. [Tail edit, cold timings and independent control](../benchmarks/inkling-2-mini_vllm_tail_rewind.json)
 
 The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that prompt it checks the committed tokens, stop IDs and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the row group and global KV partition stay the same.
 

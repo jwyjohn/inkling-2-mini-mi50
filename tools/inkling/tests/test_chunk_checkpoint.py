@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 
 import torch
-from inkling.prefix_cache import PromptCheckpoint, PromptDraftHistory, SessionPrefix
+from inkling.prefix_cache import DFLASH_SESSION_REWIND, PromptCheckpoint, PromptDraftHistory, SessionPrefix
 
 
 def checkpoint():
@@ -26,6 +26,22 @@ def request(ids, salt="chat"):
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_tail_edit_accounts_for_speculative_writes_past_each_boundary(self):
+        session = SessionPrefix(DFLASH_SESSION_REWIND)
+        session.salt, session.tokens = "chat", list(range(194))
+        session.prompt_end, session.prompt_written_end = 128, 133
+        session.written_end = 200
+
+        def edit(at):
+            return session.match(request(session.tokens[:at] + [999] * 32))
+
+        first_prompt = session.prompt_written_end - DFLASH_SESSION_REWIND
+        first_live = session.written_end - DFLASH_SESSION_REWIND
+        self.assertEqual(edit(first_prompt), first_prompt)
+        self.assertEqual(edit(first_prompt - 1), 0)
+        self.assertEqual(edit(first_live), first_live)
+        self.assertEqual(edit(first_live - 1), session.prompt_end)
+
     def test_changed_stops_keep_lattices_only_on_the_verified_continuation(self):
         history = PromptDraftHistory(16)
         def step(anchor, sampled, stops, limit=7):

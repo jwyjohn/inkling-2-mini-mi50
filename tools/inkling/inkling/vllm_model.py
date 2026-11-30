@@ -1,5 +1,6 @@
 from torch import nn
 
+from .prefix_cache import DFLASH_SESSION_REWIND
 from .runtime import Engine, VOCAB
 
 
@@ -286,6 +287,7 @@ class InklingMI50ForCausalLM(nn.Module):
             config.scheduler_config.max_num_batched_tokens,
             draft_block=8 if spec is not None else 0,
             prefix_caching=prefix_caching,
+            prompt_rewind=DFLASH_SESSION_REWIND if spec is not None and prefix_caching else 0,
             synchronous_readback=(config.model_config.enforce_eager
                                   and not config.scheduler_config.async_scheduling
                                   and not config.model_config.enable_sleep_mode),

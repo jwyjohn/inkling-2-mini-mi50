@@ -21,8 +21,8 @@ assert s.count(old) == 1
 s = s.replace(old, """        self._inkling_prefix = None
         if (vllm_config.model_config.hf_config.model_type == "inkling_mi50"
                 and self.cache_config.enable_prefix_caching):
-            from inkling.prefix_cache import SessionPrefix
-            self._inkling_prefix = SessionPrefix(8 if vllm_config.speculative_config else 0)
+            from inkling.prefix_cache import DFLASH_SESSION_REWIND, SessionPrefix
+            self._inkling_prefix = SessionPrefix(DFLASH_SESSION_REWIND if vllm_config.speculative_config else 0)
 """ + old)
 old = "        if connector is not None and connector.supports_divergent_local_hybrid_hits:"
 start = s.index("    def _get_local_prefix_cache_hit(")
