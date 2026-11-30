@@ -92,7 +92,7 @@ func (s *Server) worker() {
 		if err != nil {
 			log.Printf("generation failed: %v", err)
 		} else if s.inkling {
-			log.Printf("prompt %d (cached %d), prefill %.2f tok/s, decode %.2f tok/s (%d output), %d rounds, %d verified, %d accepted, first draft window reused %d/%d rows, draft lattices %d cached %d built", res.PromptTokens, res.CachedTokens, float64(res.PromptTokens-res.CachedTokens)/max(res.PrefillTime.Seconds(), 1e-9), float64(res.Output-1)/max(res.DecodeTime.Seconds(), 1e-9), res.Output, res.Rounds, res.Verified, res.Accepted, res.DraftWindowReused, res.DraftWindowRows, res.DraftLatticeHits, res.DraftLatticeBuilds)
+			log.Printf("prompt %d (cached %d), prefill %.2f tok/s, decode %.2f tok/s (%d output), %d rounds, %d verified, %d accepted, first draft window reused %d/%d rows, draft lattices %d cached %d built, %d verifier score rows read (%d tail reads)", res.PromptTokens, res.CachedTokens, float64(res.PromptTokens-res.CachedTokens)/max(res.PrefillTime.Seconds(), 1e-9), float64(res.Output-1)/max(res.DecodeTime.Seconds(), 1e-9), res.Output, res.Rounds, res.Verified, res.Accepted, res.DraftWindowReused, res.DraftWindowRows, res.DraftLatticeHits, res.DraftLatticeBuilds, res.VerifyScoreRows, res.VerifyScoreTailReads)
 		} else {
 			log.Printf("prompt %d (cached %d) in %.2f s, output %d at %.1f tok/s, %d rounds, %d verified, %d drafts accepted", res.PromptTokens, res.CachedTokens,
 				res.PrefillTime.Seconds(), res.Output, float64(res.Output)/max(res.DecodeTime.Seconds(), 1e-9), res.Rounds, res.Verified, res.Accepted)

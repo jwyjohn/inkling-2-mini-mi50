@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -277,6 +278,31 @@ func (e *Engine) dispatchShort(name string, a targetArgs) {
 	e.dispatch(name, 60, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
 }
 
+// Mirror this range of the packed logits and winners in host staging. The
+// blit uses 16-byte lanes, while one vocabulary row ends on an 8-byte offset.
+func (e *Engine) copyVerifyBytes(rows int, first, end uint64) {
+	offset := first &^ 15
+	scores := e.out.VA + uint64(rows*hidden*4)
+	e.copy(scores+offset, e.stage.VA+offset, end-offset)
+}
+
+// A scored verifier writes all FP32 logits in VRAM, followed by greedy
+// winners through the first correction. Only the first row is always needed.
+func (e *Engine) stageVerifyWindow(winners []int32, first int) (int, error) {
+	end := len(winners)
+	if first == 0 {
+		if rejectedTail := slices.Index(winners[1:], int32(-1)); rejectedTail >= 0 {
+			end = 1 + rejectedTail
+		}
+		first = 1 // target already transferred the first row and the winners
+	}
+	if first < end {
+		e.copyVerifyBytes(len(winners), uint64(first*vocab*4), uint64(end*vocab*4))
+		return end, e.wait()
+	}
+	return end, nil
+}
+
 func (e *Engine) target(prog string, ids []int32, start int, history bool, promptOutput uint64) (int32, error) {
 	n := len(ids)
 	// Keep the IDs and positions read throughout the resident grid in local VRAM.
@@ -337,8 +363,9 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool, promp
 	if prog == "block_verify" && e.scores {
 		// The full verifier writes contiguous hidden rows, then FP32 logits,
 		// then the accepted greedy prefix and its correction or bonus token.
-		scores := a.Output + uint64(n*hidden*4)
-		e.copy(scores, e.stage.VA, uint64(n*(vocab+1)*4))
+		winners := uint64(n * vocab * 4)
+		e.copyVerifyBytes(n, winners, winners+uint64(n*4))
+		e.copyVerifyBytes(n, 0, vocab*4)
 	}
 	if history || prog == "block_verify" {
 		return 0, e.waitOn(signal)

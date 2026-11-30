@@ -378,18 +378,29 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 		verified := unsafe.Slice((*int32)(winners), len(block))
 		var scored []model.Step
-		if req.Logprobs >= 0 {
-			raw := unsafe.Slice((*float32)(e.stage.Ptr()), len(block)*vocab)
-			scored = sampler.scoredBlock(raw, verified, proposed, res.Output, directGreedy)
-			verified = verified[:len(scored)]
-		}
+		ready := 0
 		prevAccepted = true
 		for i, id := range verified {
-			// A stochastic draw can match beyond the device's greedy rejection.
-			// Sample only the next row conditioned on the committed prefix.
+			if e.scores && i == ready {
+				// A sampled token can match the proposal where greedy would
+				// reject it. Only that continuation needs the second window.
+				var err error
+				ready, err = e.stageVerifyWindow(verified, i)
+				if err != nil {
+					return nil, err
+				}
+				res.VerifyScoreRows += ready - i
+				if i > 0 {
+					res.VerifyScoreTailReads++
+				}
+				if req.Logprobs >= 0 {
+					raw := unsafe.Slice((*float32)(unsafe.Add(e.stage.Ptr(), i*vocab*4)), (ready-i)*vocab)
+					scored = sampler.scoredBlock(raw, verified[i:ready], proposed[i:], res.Output, directGreedy)
+				}
+			}
 			var step model.Step
-			if scored != nil {
-				step = scored[i]
+			if len(scored) != 0 {
+				step, scored = scored[0], scored[1:]
 			} else {
 				step = resultStep(id, i)
 			}
