@@ -66,9 +66,9 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 
 | Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Measured vLLM image and results |
 | ---: | ---: | ---: | ---: | --- |
-| 8,192 | 152 | 2,183.81 | 126.58 | [8d86ade5e111, released 8K scheduling policy](../benchmarks/inkling-2-mini_vllm_short_greedy_cost.json) |
+| 8,192 | 152 | 2,176.25 | 126.60 | [075e6175a06b](../benchmarks/inkling-2-mini_vllm_verified_replay.json) |
 | 32,768 | 150 | 2,019.66 | 110.82 | [7b94bb7b4b8a](../benchmarks/inkling-2-mini_vllm_prefill_resume.json) |
-| 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
+| 131,072 | 130 | 1,455.13 | 84.17 | [075e6175a06b](../benchmarks/inkling-2-mini_vllm_verified_replay.json) |
 
 ### Single-stream DFlash2 sampling in vLLM
 
@@ -77,6 +77,10 @@ The verifier applies the request's logit bias to each target row before repetiti
 One cold 8,192-token run of MATH-500 #133 used temperature 0.8, top-k 40, top-p 0.9, a fixed seed and three raw logprobs. Decode increased from 31.32 to 40.20 tok/s and prefill measured 1,967.90 and 1,943.10 tok/s respectively. Both versions answered 120° and returned identical token IDs and logprobs across all 179 outputs. Each accepted 137 of 261 proposals in 38 rounds. A 12-token retry reused 8,191 input positions. With min-p 1 and a +70 logit bias for token 15, the new build selected that token 12 times. The prior build selected it zero times. Each timing is one observation, including first use of the sampler. [Paired requests and sampling settings](../benchmarks/inkling-2-mini_vllm_block_sampling.json)
 
 ### DFlash2 verification and checkpoint measurements
+
+During an exact greedy replay the proposer can combine tokens from consecutive recorded verification blocks. The merged block must fit the current output budget and preserve each original verifier row group and 64-key KV partition. The target scores every proposed token again. A difference in the sampled prefix ends the merged replay and DFlash2 resumes from the target features.
+
+On the 8K MATH-500 #133 prompt, replay reused 8,191 positions and went from 31 to 24 target verification rounds. All 152 output IDs matched the cold turn and replay decode went from 151.03 to 185.71 tok/s. The follow-up included the prior assistant reasoning and answer. It reused 8,343 of 8,369 prompt positions, answered 60°, and matched the reference for all 58 output IDs and their raw top-three logprobs. At 128K the replay reused 131,071 positions. Verification fell from 29 rounds to 27 and decode rose from 94.77 to 101.80 tok/s. Both images generated the same 130 tokens on cold and replayed requests. [Replay measurements and follow-up comparison](../benchmarks/inkling-2-mini_vllm_verified_replay.json)
 
 When vLLM confirms cancellation after the first prompt output, the scheduler retains the saved prompt and any acknowledged assistant positions that still fit in the target's rewind window. It counts all scheduled writes against that window, including a verification block in flight. DFlash2 reuses draft KV through the cancelled prompt and rebuilds subsequent projections from the verified target features.
 

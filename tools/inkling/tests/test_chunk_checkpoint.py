@@ -167,6 +167,32 @@ class ChunkCheckpointTests(unittest.TestCase):
         history.cursor = 0
         self.assertIsNone(step(16, [3], {81}, limit=3).lattice)
 
+    def test_compact_replay_matches_every_target_token_before_advancing(self):
+        def recorded(start, second_width=7):
+            history = PromptDraftHistory(start)
+            for offset, sampled, path in (
+                (0, [1], [2, 99, 99, 99, 99, 99, 99]),
+                (2, [2, 3], [4, 5, 99, 99, 99, 99, 99][:second_width]),
+                (5, [4, 5, 6], [7]),
+                (7, [7, 8], [9]),
+            ):
+                step = history.step(start + offset, sampled, 7, {19}, 2048, greedy=True, compact=True)
+                step.trim_rejected_tail(path)
+            history.cursor = 0
+            return history
+
+        history = recorded(16)
+        self.assertEqual(history.replay(16, [1], 7, {19}), [2, 3, 4, 5])
+        self.assertIsNone(history.replay(21, [2, 3, 4, 42, 6], 7, {19}))
+        history.cursor = 0
+        self.assertIsNone(history.replay(16, [1], 7, {20}))
+        self.assertEqual(history.replay(16, [1], 7, {19}), [2, 3, 4, 5])
+        self.assertEqual(history.replay(21, [2, 3, 4, 5, 6], 7, {19}), [7])
+        self.assertIsNone(history.replay(23, [7, 8], 7, {19}))
+        self.assertEqual(history.cursor, 3)
+        self.assertEqual(recorded(16, 3).replay(16, [1], 7, {19}), [2, 99, 99, 99])
+        self.assertEqual(recorded(58).replay(58, [1], 7, {19}), [2, 99, 99, 99, 99, 99])
+
     def test_one_token_read_keeps_both_outputs_and_the_live_continuation(self):
         p = checkpoint()
         hidden = torch.tensor([[0.5]])

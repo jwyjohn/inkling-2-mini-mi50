@@ -1,0 +1,173 @@
+{
+  "previous_commit": "9762f14adead030086736b72364d9989614e2d25",
+  "previous_image": "sha256:e6decb71bbf8ef732b12e45e691bfe1bad6442cfa7c481f16f04d916e2d4a457",
+  "image": "sha256:075e6175a06b2b9cad02926f585be7f76f2c953f40df706e09d7b318ea436032",
+  "archive_sha256": "4a60c7c3f152ccb22aa28205e6844a8636dc91f8fa4c93260ab7aa1fd4237607",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MI50, single stream, W8A8 target, FP16 DFlash2. The 8K baseline comes from the preceding measurement. Both 128K images received the same input IDs and unseeded greedy request. The candidate process had served the 8K conversation and the control process had just started. Both had zero 128K cache hits on the cold turn. MATH-500 #133 at temperature zero with an 8192-token cold chat and an exact replay. The follow-up supplied the generated reasoning and answer. The same question at 131072 tokens used a separate cache salt, one cold completion and one replay. Timings are request metric deltas, decode excludes the first output and prefill counts uncached tokens. Each timing is a single observation.",
+  "output_comparison": "Cold and replay output IDs and natural stops match the prior controls at each length. The follow-up matched all prompt IDs, all 58 output IDs, response message and every raw top-three logprob entry from the retained 8343-hit control.",
+  "short": {
+    "previous_record": "inkling-2-mini_vllm_short_greedy_cost.json",
+    "previous": {
+      "cold": {
+        "prompt": 8192,
+        "cached": 0,
+        "generated": 152,
+        "finish": "stop",
+        "wall_s": 4.968099,
+        "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+        "prefill_s": 3.751242,
+        "prefill_tps": 2183.81,
+        "decode_s": 1.192958,
+        "decode_tps": 126.58,
+        "rounds": 31,
+        "proposed": 177,
+        "accepted": 120
+      },
+      "replay": {
+        "prompt": 8192,
+        "cached": 8191,
+        "generated": 152,
+        "finish": "stop",
+        "wall_s": 1.021235,
+        "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+        "prefill_s": 0.00269,
+        "prefill_tps": 371.79,
+        "decode_s": 0.999821,
+        "decode_tps": 151.03,
+        "rounds": 31,
+        "proposed": 147,
+        "accepted": 120
+      }
+    },
+    "current": {
+      "cold": {
+        "prompt": 8192,
+        "cached": 0,
+        "generated": 152,
+        "finish": "stop",
+        "wall_s": 4.984769,
+        "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+        "prefill_s": 3.764271,
+        "prefill_tps": 2176.25,
+        "decode_s": 1.192769,
+        "decode_tps": 126.6,
+        "rounds": 31,
+        "proposed": 177,
+        "accepted": 120
+      },
+      "replay": {
+        "prompt": 8192,
+        "cached": 8191,
+        "generated": 152,
+        "finish": "stop",
+        "wall_s": 0.83851,
+        "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+        "prefill_s": 0.003407,
+        "prefill_tps": 293.49,
+        "decode_s": 0.8131,
+        "decode_tps": 185.71,
+        "rounds": 24,
+        "proposed": 133,
+        "accepted": 127
+      }
+    }
+  },
+  "long": {
+    "previous_image": "e6decb71bbf8",
+    "previous": {
+      "cold": {
+        "prompt": 131072,
+        "cached": 0,
+        "generated": 130,
+        "finish": "stop",
+        "answer": "\\boxed{120^\\circ}",
+        "wall_s": 92.010001,
+        "output_ids_sha256": "b89554b830be64f31459770bc08fa6de5b027167727c4413627a0aa48cd8b5f8",
+        "prefill_s": 90.40804,
+        "prefill_tps": 1449.78,
+        "decode_s": 1.542918,
+        "decode_tps": 83.61,
+        "rounds": 29,
+        "proposed": 138,
+        "accepted": 95
+      },
+      "replay": {
+        "prompt": 131072,
+        "cached": 131071,
+        "generated": 130,
+        "finish": "stop",
+        "answer": "\\boxed{120^\\circ}",
+        "wall_s": 1.427138,
+        "output_ids_sha256": "b89554b830be64f31459770bc08fa6de5b027167727c4413627a0aa48cd8b5f8",
+        "prefill_s": 0.009819,
+        "prefill_tps": 101.84,
+        "decode_s": 1.36126,
+        "decode_tps": 94.77,
+        "rounds": 29,
+        "proposed": 108,
+        "accepted": 95
+      }
+    },
+    "current": {
+      "cold": {
+        "prompt": 131072,
+        "cached": 0,
+        "generated": 130,
+        "finish": "stop",
+        "answer": "\\boxed{120^\\circ}",
+        "wall_s": 91.672463,
+        "output_ids_sha256": "b89554b830be64f31459770bc08fa6de5b027167727c4413627a0aa48cd8b5f8",
+        "prefill_s": 90.076021,
+        "prefill_tps": 1455.13,
+        "decode_s": 1.532632,
+        "decode_tps": 84.17,
+        "rounds": 29,
+        "proposed": 138,
+        "accepted": 95
+      },
+      "replay": {
+        "prompt": 131072,
+        "cached": 131071,
+        "generated": 130,
+        "finish": "stop",
+        "answer": "\\boxed{120^\\circ}",
+        "wall_s": 1.336967,
+        "output_ids_sha256": "b89554b830be64f31459770bc08fa6de5b027167727c4413627a0aa48cd8b5f8",
+        "prefill_s": 0.010043,
+        "prefill_tps": 99.58,
+        "decode_s": 1.267236,
+        "decode_tps": 101.8,
+        "rounds": 27,
+        "proposed": 105,
+        "accepted": 97
+      }
+    },
+    "historical_record": "inkling-2-mini_vllm_long_depth.json",
+    "historical_note": "The older record used an explicit seed. Its cold answer was also 120 degrees, with a different output token sequence. The previous release comparator here was measured directly with the same unseeded greedy request as the candidate."
+  },
+  "followup": {
+    "previous_record": "inkling-2-mini_vllm_checkpoint_read.json",
+    "current": {
+      "prompt": 8369,
+      "cached": 8343,
+      "generated": 58,
+      "wall_s": 1.950057,
+      "matches": {
+        "token_ids": true,
+        "finish_reason": true,
+        "message": true,
+        "logprobs": true
+      },
+      "score_rows_matched": 58,
+      "logprobs_sha256": "9cb55064a49e57e1e5dc3239b82855352e55a9ff36d12e147fe931c41eff50d6",
+      "prefill_s": 0.875107,
+      "prefill_tps": 29.71,
+      "decode_s": 1.051216,
+      "decode_tps": 54.22
+    }
+  }
+}

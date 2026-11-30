@@ -499,9 +499,17 @@ class DFlashProposer:
         checkpoint = self.engine.prompt_checkpoint
         step = None
         if checkpoint is not None and checkpoint.draft_history is not None:
+            history = checkpoint.draft_history
+            if compact_greedy:
+                replay = history.replay(anchor, sampled, limit, stop_ids)
+                if replay is not None:
+                    self.lattice = None
+                    self.policy.choose([], [], "replay", 0, anchor=anchor)
+                    return [replay]
             greedy = (request is not None and request.sampling_params is not None
                       and request.sampling_params.temperature == 0)
-            step = checkpoint.draft_history.step(anchor, sampled, limit, stop_ids, WINDOW, greedy=greedy)
+            step = history.step(anchor, sampled, limit, stop_ids, WINDOW,
+                                greedy=greedy, compact=compact_greedy and greedy)
 
         if not same_round and anchor_id == MODEL_MESSAGE_TOKEN:
             # A chat client may replay only the visible answer. The earlier

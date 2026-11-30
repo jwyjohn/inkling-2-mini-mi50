@@ -181,7 +181,7 @@ class SessionPrefix:
 
 
 class DraftStep:
-    __slots__ = ("key", "lattice", "proposal", "submitted", "rejected_at")
+    __slots__ = ("key", "lattice", "proposal", "submitted", "rejected_at", "compact")
 
     def __init__(self, key):
         self.key = key
@@ -189,6 +189,7 @@ class DraftStep:
         self.proposal = None
         self.submitted = None
         self.rejected_at = None
+        self.compact = False
 
     def trim_rejected_tail(self, path):
         if self.submitted is None:
@@ -215,9 +216,68 @@ class PromptDraftHistory:
         self.steps = []
         self.cursor = 0
         self.stop_ids = frozenset()
+        self.next_replay = None
 
-    def step(self, anchor, sampled, limit, stop_ids, window, *, greedy=False):
+    def replay(self, anchor, sampled, limit, stop_ids):
+        """Propose previously verified greedy IDs for this exact prompt."""
+        if self.cursor == 0:
+            self.next_replay = None
+            if not self.steps or self.steps[0].key != (anchor, tuple(sampled), limit):
+                return None
+            index = 0
+        elif self.next_replay is not None:
+            index, expected = self.next_replay
+            self.next_replay = None
+            if tuple(sampled) != expected:
+                return None
+        else:
+            return None
+        first = self.steps[index]
+        if (first.key[0] != anchor or first.key[2] != limit or not first.compact or first.proposal is None
+                or stop_ids != self.stop_ids or index + 1 >= len(self.steps)):
+            # Resume the lattice path at an original boundary when possible.
+            if first.key == (anchor, tuple(sampled), limit):
+                self.cursor = index
+            return None
+
+        width = first.submitted
+        group = 4 if width >= 4 else 1 if width else 0
+        partition = (anchor + width) // 64
+        # A single replayed block can drop rejected rows after its bonus
+        # while retaining the original geometry and final KV partition.
+        emitted = self.steps[index + 1].key[1]
+        if len(emitted) > width + 1 or emitted[:-1] != first.proposal[:len(emitted) - 1]:
+            return None
+        keep = min(width, max(len(emitted) - 1, group, 64 * partition - anchor))
+        proposal = list(first.proposal[:keep])
+        next_index, expected = index + 1, emitted
+        joined = list(emitted)
+        # Leave a recorded single block at the end so normal draft history
+        # can resume if a replay continues beyond the recorded output.
+        for i in range(index + 1, len(self.steps) - 2):
+            step = self.steps[i]
+            if not step.compact or not step.submitted or not width:
+                break
+            if (step.submitted >= 4) != (width >= 4) or (step.key[0] + step.submitted) // 64 != partition:
+                break
+            more = self.steps[i + 1].key[1]
+            if (step.proposal is None or len(more) > step.submitted + 1
+                    or more[:-1] != step.proposal[:len(more) - 1]):
+                break
+            joined.extend(more)
+            depth = len(joined) - 1
+            if depth > limit:
+                break
+            if depth >= group and (depth >= 4) == (width >= 4) and (anchor + depth) // 64 == partition:
+                proposal = joined[:-1]
+                next_index, expected = i + 1, tuple(joined)
+        self.next_replay = next_index, expected
+        self.cursor = None
+        return proposal
+
+    def step(self, anchor, sampled, limit, stop_ids, window, *, greedy=False, compact=False):
         # Limit retained CPU data to one draft window of generated positions.
+        self.next_replay = None
         index = self.cursor
         if index is None:
             return None
@@ -232,6 +292,7 @@ class PromptDraftHistory:
             self.stop_ids = frozenset(stop_ids)
             for step in self.steps:
                 step.rejected_at = None
+                step.compact = False
         if index:
             previous = self.steps[index - 1]
             accepted = len(sampled) - 1
@@ -252,6 +313,7 @@ class PromptDraftHistory:
         # A non-greedy request still uses its draft lattice. Only a greedy
         # proposal submitted from this step can establish a rejection hint.
         step.submitted = 0 if greedy else None
+        step.compact = compact
         return step
 
 
