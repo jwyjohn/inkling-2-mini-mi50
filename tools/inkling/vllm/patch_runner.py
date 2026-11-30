@@ -38,14 +38,17 @@ s = s.replace(old, "                        and self._inkling_prefix is None\n" 
 old = "                self.running.append(request)"
 assert s.count(old) == 1
 s = s.replace(old, old + """
-                if self._inkling_prefix is not None and self._inkling_prefix.admit(request, num_computed_tokens):
-                    inkling_checkpoint_reader = request.request_id""")
+                if self._inkling_prefix is not None:
+                    inkling_rewind_parent = self._inkling_prefix.can_rewind_parent(num_computed_tokens)
+                    if self._inkling_prefix.admit(request, num_computed_tokens):
+                        inkling_checkpoint_reader = request.request_id""")
 old = "        scheduled_new_reqs: list[Request] = []"
 assert s.count(old) == 1
-s = s.replace(old, "        inkling_checkpoint_reader = None\n" + old)
+s = s.replace(old, "        inkling_checkpoint_reader = None\n        inkling_rewind_parent = False\n" + old)
 old = "        scheduler_output = SchedulerOutput("
 assert s.count(old) == 1
-s = s.replace(old, old + "\n            inkling_checkpoint_reader=inkling_checkpoint_reader,")
+s = s.replace(old, old + "\n            inkling_checkpoint_reader=inkling_checkpoint_reader,\n"
+              "            inkling_rewind_parent=inkling_rewind_parent,")
 # Record the tentative end before vLLM subtracts rejected proposals. Those
 # writes determine which preceding convolution and feature rows are still live.
 old = "            request.num_computed_tokens += num_scheduled_token\n"
@@ -77,6 +80,7 @@ s = p.read_text()
 at = s.index("    @classmethod", s.index("class SchedulerOutput:"))
 p.write_text(s[:at] + """    # Single-token read from a resident Inkling prompt. It leaves live KV in place.
     inkling_checkpoint_reader: str | None = None
+    inkling_rewind_parent: bool = False
 
 """ + s[at:])
 p = Path("/app/vllm/vllm/v1/outputs.py")
@@ -383,7 +387,8 @@ s = s.replace(old, """            checkpoint_length = 0
                 elif (scheduler_output.scheduled_new_reqs
                         or scheduler_output.scheduled_cached_reqs.resumed_req_ids):
                     last_id = int(self.input_batch.token_ids_cpu[0, prompt_len - 1]) if begin and prompt_len else None
-                    if self.get_model().prompt_checkpoint.begin(begin, prompt_len, last_id):
+                    if self.get_model().prompt_checkpoint.begin(begin, prompt_len, last_id,
+                            rewind_parent=scheduler_output.inkling_rewind_parent):
                         if num_tokens_unpadded != 1 or spec_decode_metadata is not None:
                             raise RuntimeError("Prompt checkpoint replay requires one scheduled sampling row")
                         model_kwargs["inkling_replay_prompt"] = True

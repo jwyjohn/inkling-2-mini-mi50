@@ -22,6 +22,10 @@ class SessionPrefix:
         self.parent_end = self.parent_written_end = 0
         self.parent_min_suffix = 0
 
+    def can_rewind_parent(self, start):
+        return (not self.parent_min_suffix
+                and max(1, self.parent_written_end - self.rewind) <= start < self.parent_end)
+
     def admit(self, request, start=0):
         """Return True for a checkpoint read, otherwise take ownership for new writes."""
         # Every retained boundary must also be a prefix of the new global KV.
@@ -38,7 +42,8 @@ class SessionPrefix:
             return True
         inherited = 0
         if start:
-            if not primary_replay and ((start == parent and n - parent >= min_suffix) or parent_replay):
+            if not primary_replay and ((start == parent and n - parent >= min_suffix)
+                                       or parent_replay or self.can_rewind_parent(start)):
                 inherited = parent_written
             else:
                 inherited = self.written_end if start > self.prompt_end else self.prompt_written_end
@@ -94,6 +99,14 @@ class SessionPrefix:
                 and request.sampling_params is not None
                 and request.sampling_params.prompt_logprobs is None)
 
+    def _match_window(self, ids, first, end):
+        if first > end or ids[:first] != self.tokens[:first]:
+            return 0
+        for i in range(first, end):
+            if ids[i] != self.tokens[i]:
+                return i
+        return end
+
     def match(self, request):
         ids = request.prompt_token_ids
         if not self._can_match(request):
@@ -107,11 +120,10 @@ class SessionPrefix:
         # writes when finding the oldest restorable committed position.
         first_live = max(self.prompt_end + 1, self.written_end - self.rewind)
         live_end = min(limit, live)
-        if first_live < live and first_live <= live_end and ids[:first_live] == self.tokens[:first_live]:
-            for i in range(first_live, live_end):
-                if ids[i] != self.tokens[i]:
-                    return i
-            return live_end
+        if first_live < live:
+            hit = self._match_window(ids, first_live, live_end)
+            if hit:
+                return hit
         # The prompt checkpoint contains the preceding convolution taps, local
         # KV window and draft features for every supported rewind position.
         if ((not self.rewind or getattr(request.sampling_params, "max_tokens", None) == 1)
@@ -122,16 +134,16 @@ class SessionPrefix:
             return limit
         end = min(limit, self.prompt_end)
         earliest = max(1, self.prompt_written_end - self.rewind)
-        if end >= earliest and ids[:earliest] == self.tokens[:earliest]:
-            for i in range(earliest, end):
-                if ids[i] != self.tokens[i]:
-                    return i
-            return end
-        # A sibling follow-up can diverge before the latest rewind window.
-        # Its parent has a complete snapshot. Compare every ID up to it.
+        hit = self._match_window(ids, earliest, end)
+        if hit:
+            return hit
         parent = self.parent_end
         if parent and len(ids) - parent >= self.parent_min_suffix and ids[:parent] == self.tokens[:parent]:
             return min(limit, parent)
+        # A complete parent also retains its preceding convolution taps,
+        # local KV and draft features. A KV-only chunk requires its full prefix.
+        if parent and not self.parent_min_suffix:
+            return self._match_window(ids, max(1, self.parent_written_end - self.rewind), min(limit, parent))
         return 0
 
 
@@ -321,7 +333,7 @@ class PromptCheckpoint:
         hidden._inkling_block_logits = scores
         return hidden
 
-    def begin(self, start, prompt_length=None, last_token_id=None):
+    def begin(self, start, prompt_length=None, last_token_id=None, *, rewind_parent=False):
         self.features_ready_at = 0
         if start and not self.length:
             raise RuntimeError("Prefix hit without a resident prompt checkpoint")
@@ -345,9 +357,12 @@ class PromptCheckpoint:
             replay_last = True
 
         if 0 < start <= self.length:
-            if (not replay_last and start == self.parent_length and
-                    (not self.parent_min_suffix or (prompt_length is not None and
-                     prompt_length - start >= self.parent_min_suffix))):
+            if rewind_parent and not replay_last and (self.parent_output is None or
+                    not max(1, self.parent_length - self.rewind) <= start < self.parent_length):
+                raise RuntimeError("Prefix hit exceeds the resident parent rewind window")
+            at_parent = (start == self.parent_length and (not self.parent_min_suffix
+                         or (prompt_length is not None and prompt_length - start >= self.parent_min_suffix)))
+            if not replay_last and (rewind_parent or at_parent):
                 source, features, count = self.parent_saved, self.parent_features, self.parent_length
                 if self.parent_min_suffix:
                     self.features_ready_at = start + self.parent_min_suffix

@@ -28,6 +28,17 @@ func TestChunkCheckpointNeedsCompleteFeatures(t *testing.T) {
 	}
 }
 
+func TestParentRewindCountsPhysicalWrites(t *testing.T) {
+	p := promptBoundary{length: 128, written: 132}
+	if !p.canRewind(124) || p.canRewind(123) || p.canRewind(128) {
+		t.Fatal("edited prefix must lie in the parent's retained window")
+	}
+	p.minSuffix = 1
+	if p.canRewind(127) {
+		t.Fatal("a partial feature window needs the full parent prefix")
+	}
+}
+
 func TestOneTokenCheckpointReadPreservesContinuation(t *testing.T) {
 	live := []int32{5, 6, 7, 8, 9, 10}
 	old := session{tokens: slices.Clone(live), prompt: 4, written: 7, promptWritten: 4, salt: "session", winner: 11,

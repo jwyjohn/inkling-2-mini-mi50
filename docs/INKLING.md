@@ -30,6 +30,8 @@ Text chat supports system, user and assistant messages, reasoning, and streaming
 
 When a new turn extends the current prompt, the engine retains that prompt as the parent checkpoint. Editing the follow-up can then reuse the parent after the engine verifies the shared token IDs and session salt. The two checkpoint buffers rotate as the conversation advances. With the default DFlash2 pack the extra buffer uses 147,800,064 bytes of VRAM. The original exported weight pack works with both versions.
 
+The Go worker can also resume inside the last eight positions of a complete parent checkpoint if an earlier message is edited after a follow-up. The actual write frontier limits the available rewind, including tentative writes from speculative verification. An edit before the parent boundary invalidates the old descendant.
+
 On a multi-chunk prefill with a free parent bank, the engine saves the state at the boundary before the final chunk. A later edit can resume there after the session salt and prefix IDs match. The ordinary conversation parent takes priority. For a KV-only intermediate block the engine tracks how many more input rows are needed to reconstruct the final convolution and DFlash2 feature history. A checkpoint that needs 2,062 more tokens can serve a suffix of that length or longer, and the new rows replace the entire feature ring. A complete intermediate checkpoint can also return its saved final-row logits on an exact retry. Both paths use the existing two banks and cold prefill chunk sizes.
 
 Each complete checkpoint also keeps the final prompt row's original target logits in VRAM. The two output buffers use 809,452 bytes each. Retrying a greedy prompt with a different temperature, penalties or requested logprobs can reuse every input position and apply the new sampler to those logits. The compact prefill and single-row prompt kernels write their result directly into the active checkpoint. Ordinary greedy decode steps still return only their winner and hidden state.
@@ -65,7 +67,7 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 | Input tokens | Generated tokens | Prefill tok/s | Decode tok/s | Measured vLLM image and results |
 | ---: | ---: | ---: | ---: | --- |
 | 8,192 | 152 | 2,180.89 | 125.40 | [c26494dff824](../benchmarks/inkling-2-mini_vllm_stop_replay.json) |
-| 32,768 | 150 | 2,011.34 | 110.44 | [d127c9cb9a87](../benchmarks/inkling-2-mini_vllm_tail_rewind.json) |
+| 32,768 | 150 | 2,008.62 | 109.85 | [f4ae1760ae5d](../benchmarks/inkling-2-mini_vllm_parent_tail.json) |
 | 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
 
 For synchronous DFlash2 decode, the vLLM worker uploads the token IDs, sequence lengths, discard flag and draft counts together. It takes consecutive positions from a device table. The normal prefill path uses the same input buffers. On the paired 8K chat request, cold decode moved from 123.97 to 125.45 tok/s and exact-prompt replay from 149.28 to 150.74 tok/s. Both builds returned the same 152 tokens on each request and accepted 120 proposals in 31 rounds. In an isolated MI50 timing of 24 input preparations per path, the median time including synchronization fell from 167.7 to 43.4 microseconds. [Verification input measurements](../benchmarks/inkling-2-mini_vllm_verify_inputs.json)
@@ -90,7 +92,9 @@ The vLLM DFlash2 worker now retains 29 positions for rewinding the current promp
 
 On the same 32K edit, the worker reused all 32,752 common tokens. Computing the 16 new positions took 0.987 s including the first scored sample. The complete response took 3.929 s and answered 60°. An independent run first prefilled the shared prefix from an empty cache, then appended the same 16 positions. All 183 output IDs and their top-three logprobs matched the rewind exactly. The earlier 8,192-row edit shared the first 14 output IDs with these two runs and reached the same answer in 184 tokens. [Tail edit, cold timings and independent control](../benchmarks/inkling-2-mini_vllm_tail_rewind.json)
 
-The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that prompt it checks the committed tokens, stop IDs and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the row group and global KV partition stay the same.
+The vLLM worker also restores the complete parent checkpoint when an edit falls inside its retained window. In the same 32K conversation, a follow-up containing the original answer reused 32,917 of 32,943 positions. Editing the earlier question after that follow-up reused 32,752 positions, up from zero in the previous release. Prefill fell from 16.297 to 0.088 seconds and the full edited request from 18.840 to 2.693 seconds. Both builds answered 60°. Scored decode measured 72.57 and 70.67 tok/s respectively on the different output sequences. All 183 revised output IDs and top-three logprobs matched the independent shared-prefix control. [Parent edit comparison](../benchmarks/inkling-2-mini_vllm_parent_tail.json)
+
+The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that exact prompt it checks the committed tokens and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the stop settings, row group and global KV partition stay the same.
 
 The worker projects draft KV when it has to build a new candidate table. A table hit leaves the physical draft window at its last projected position. If a later round misses, the proposer restores the shared rows and projects the missing target features through the current anchor.
 

@@ -10,6 +10,8 @@ import (
 	"lfm3-1.7b-mi50/internal/sample"
 )
 
+const rewindRows = featureRows - draftWindow
+
 type promptBoundary struct {
 	length, written int
 	minSuffix       int // rows needed after a KV-only chunk to rebuild the final features
@@ -19,6 +21,10 @@ type promptBoundary struct {
 
 func (p promptBoundary) canResume(common, length int) bool {
 	return p.length > 0 && common >= p.length && length-p.length >= p.minSuffix
+}
+
+func (p promptBoundary) canRewind(at int) bool {
+	return p.minSuffix == 0 && at >= max(1, p.written-rewindRows) && at < p.length
 }
 
 func (p promptBoundary) savedFeatureRows() int {
@@ -95,9 +101,9 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		winner = parent.winner
 		parent = promptBoundary{}
 		replay = true
-	case limit > old.prompt && (common == len(old.tokens) || limit >= old.written-8):
+	case limit > old.prompt && (common == len(old.tokens) || limit >= old.written-rewindRows):
 		hit, inherited = limit, old.written
-	case old.prompt > 0 && limit >= max(1, old.promptWritten-8):
+	case old.prompt > 0 && limit >= max(1, old.promptWritten-rewindRows):
 		hit = min(old.prompt, limit)
 		inherited = old.promptWritten
 		if parentHit && hit == parent.length {
@@ -106,8 +112,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		} else {
 			e.snapshot(old.prompt, e.currentSnapshot, true)
 		}
-	case parentHit:
-		hit, inherited = parent.length, parent.written
+	case parentHit || parent.canRewind(limit):
+		hit, inherited = min(parent.length, limit), parent.written
 		e.snapshot(parent.savedFeatureRows(), e.parentSnapshot, true)
 	}
 	if !replay && old.prompt > 0 && hit >= old.prompt {

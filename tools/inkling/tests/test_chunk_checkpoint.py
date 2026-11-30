@@ -26,6 +26,36 @@ def request(ids, salt="chat"):
 
 
 class ChunkCheckpointTests(unittest.TestCase):
+    def test_edit_restores_parent_bank_and_its_write_frontier(self):
+        s = SessionPrefix(8)
+        s.salt, s.tokens = "chat", list(range(43))
+        s.parent_end, s.parent_written_end = 16, 19
+        s.prompt_end, s.prompt_written_end, s.written_end = 40, 40, 45
+        self.assertEqual(s.match(request(s.tokens[:10] + [99] * 16)), 0)
+        edit = request(s.tokens[:11] + [99] * 16)
+        s.parent_min_suffix = 1
+        self.assertEqual(s.match(edit), 0)
+        s.parent_min_suffix = 0
+        self.assertEqual(s.match(request(edit.prompt_token_ids, salt="different")), 0)
+        hit = s.match(edit)
+        self.assertEqual(hit, 11)
+        self.assertTrue(s.can_rewind_parent(hit))
+        self.assertFalse(s.admit(edit, hit))
+        self.assertEqual((s.written_end, s.parent_end), (19, 0))
+
+        p = checkpoint()
+        hidden = torch.ones(1, 1)
+        p.save(16, hidden, 15)
+        p.begin(16, 40, 39)
+        p.live.fill_(2)
+        p.features.fill_(99)
+        p.save(40, hidden + 1, 39)
+        self.assertFalse(p.begin(hit, 27, 99, rewind_parent=True))
+        self.assertEqual(p.live.item(), 1)
+        self.assertEqual(p.features.tolist(), list(range(8)))
+        self.assertEqual((p.length, p.parent_length, p.pending_draft_prefix), (0, 0, hit))
+        self.assertIsNone(p.draft_history)
+
     def test_tail_edit_accounts_for_speculative_writes_past_each_boundary(self):
         session = SessionPrefix(DFLASH_SESSION_REWIND)
         session.salt, session.tokens = "chat", list(range(194))
