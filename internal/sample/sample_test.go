@@ -173,3 +173,40 @@ func TestFullVocabularyOrder(t *testing.T) {
 		t.Fatal("full-vocabulary order differs from score and token-ID order")
 	}
 }
+
+func TestUnfilteredCDFBoundaries(t *testing.T) {
+	lg := make([]float32, 8192)
+	for i := range lg {
+		lg[i] = -35
+	}
+	// A tied maximum, distinct leaders, a selectable tail and masked logits.
+	for i := 0; i < 32; i++ {
+		lg[len(lg)-1-i] = -float32(i/2) / 8
+	}
+	lg[0] = float32(math.Inf(-1))
+	p := Params{Temperature: 1, TopP: 1}
+	ranked := topCandidates(lg, 0)
+	leading := topCandidates(lg, 16)
+	var sum float64
+	for _, c := range ranked {
+		sum += math.Exp(float64(c.v))
+	}
+	if id, ok := drawLeading(lg, leading, 1, 0); !ok || id != ranked[0].i {
+		t.Fatal("a zero draw must select the first tied maximum")
+	}
+	if _, ok := drawLeading(lg, leading, 1, 1/sum); ok {
+		t.Fatal("an ambiguous interval at the first CDF boundary must use the ranked path")
+	}
+	if _, ok := drawLeading(lg, leading, 1, 0.99); ok {
+		t.Fatal("a tail draw must use the ranked path")
+	}
+	a, b := rng(), rng()
+	for i := 0; i < 48; i++ {
+		if got, want := Draw(lg, &p, a), drawRanked(ranked, &p, b.Float64()); got != want {
+			t.Fatalf("draw %d: got %d, want %d", i, got, want)
+		}
+	}
+	if a.Uint64() != b.Uint64() {
+		t.Fatal("seed streams diverged")
+	}
+}

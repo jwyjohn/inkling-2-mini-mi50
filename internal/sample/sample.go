@@ -135,12 +135,19 @@ func scoreKey(v float32) uint32 {
 }
 
 func radixSortScores(candidates []cand) {
+	// Counts for each byte are independent of the preceding stable passes.
+	var counts [4][256]int
+	for _, c := range candidates {
+		key := scoreKey(c.v)
+		counts[0][byte(key)]++
+		counts[1][byte(key>>8)]++
+		counts[2][byte(key>>16)]++
+		counts[3][byte(key>>24)]++
+	}
 	src, dst := candidates, make([]cand, len(candidates))
-	for shift := uint(0); shift < 32; shift += 8 {
-		var offset [256]int
-		for _, c := range src {
-			offset[byte(scoreKey(c.v)>>shift)]++
-		}
+	for pass := range counts {
+		offset := &counts[pass]
+		shift := uint(pass * 8)
 		total := 0
 		for i, count := range offset {
 			offset[i] = total
@@ -213,15 +220,72 @@ func topCandidates(lg []float32, k int) []cand {
 	return buf
 }
 
+// Bound the full normalizer, then visit the leading CDF intervals in their
+// original score and token-ID order. Return a token only if both bounds pick it.
+func drawLeading(lg []float32, leading []cand, temp, uniform float64) (int32, bool) {
+	top := float64(leading[0].v) / temp
+	// At this cutoff at most 1/n total mass is omitted before rounding the
+	// cutoff to FP32. Use that actual rounded cutoff for the upper bound.
+	cutoff := float32(float64(leading[0].v) - 2*math.Log(float64(len(lg)))*temp)
+	// Every normalized weight is at most one. Once the observed mass alone
+	// puts the draw past all leaders, the ranked sampler can handle the tail.
+	tailAt := float64(len(leading)) / uniform
+	var mass float64
+	skipped := 0
+	for _, v := range lg {
+		if v < cutoff {
+			skipped++
+			continue
+		}
+		mass += math.Exp(float64(v)/temp - top)
+		if mass > tailAt {
+			return 0, false
+		}
+	}
+	upper := mass + float64(skipped)*math.Exp(float64(cutoff)/temp-top)
+	// Reordering n positive binary64 additions can change the normalizer.
+	// Four machine epsilons per term cover both orders and the rounded bounds.
+	margin := upper * (float64(len(lg)) * 0x1p-50)
+	low, high := uniform*(mass-margin), uniform*(upper+margin)
+	var prefix float64
+	for _, c := range leading {
+		prefix += math.Exp(float64(c.v)/temp - top)
+		if high < prefix {
+			return c.i, true
+		}
+		if low < prefix {
+			break
+		}
+	}
+	return 0, false
+}
+
 // Draw selects the next token from penalized logits.
 func Draw(lg []float32, p *Params, rng *rand.Rand) int32 {
 	if p.Greedy() {
 		return Argmax(lg)
 	}
-	cands := topCandidates(lg, p.TopK)
+	k := p.TopK
+	unfiltered := len(lg) >= 4096 && (k <= 0 || k >= len(lg)) && p.TopP == 1 && p.MinP == 0
+	if unfiltered {
+		k = 16
+	}
+	cands := topCandidates(lg, k)
 	if len(cands) == 0 {
 		return Argmax(lg)
 	}
+	temp := float64(p.Temperature)
+	uniform := rng.Float64()
+	if unfiltered && len(cands) < len(lg) {
+		if id, ok := drawLeading(lg, cands, temp, uniform); ok {
+			return id
+		}
+		cands = topCandidates(lg, p.TopK)
+	}
+	return drawRanked(cands, p, uniform)
+}
+
+func drawRanked(cands []cand, p *Params, uniform float64) int32 {
 	temp := float64(p.Temperature)
 	top := float64(cands[0].v) / temp
 	probs := make([]float64, len(cands))
@@ -258,7 +322,7 @@ func Draw(lg []float32, p *Params, rng *rand.Rand) int32 {
 			sum += q
 		}
 	}
-	r := rng.Float64() * sum
+	r := uniform * sum
 	var acc float64
 	last := 0
 	for i, q := range probs {
