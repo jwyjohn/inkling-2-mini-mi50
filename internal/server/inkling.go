@@ -26,25 +26,31 @@ func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, e
 		return nil, nil, false, fmt.Errorf("Inkling chat supports text messages")
 	}
 	effort := "0.9"
-	if kw := o.Obj("chat_template_kwargs"); kw != nil {
-		if v, ok := kw.Get("reasoning_effort"); ok && v != nil {
-			switch x := v.(type) {
-			case string:
-				levels := map[string]string{"none": "0", "minimal": "0.1", "low": "0.2", "medium": "0.7", "high": "0.9", "xhigh": "0.99", "max": "0.99"}
-				var valid bool
-				effort, valid = levels[strings.TrimSpace(x)]
-				if !valid {
-					return nil, nil, false, fmt.Errorf("unknown reasoning effort %q", x)
-				}
-			case ojson.Number:
-				f, err := strconv.ParseFloat(string(x), 64)
-				if err != nil || f < 0 || f > .99 {
-					return nil, nil, false, fmt.Errorf("invalid reasoning effort")
-				}
-				effort = strconv.FormatFloat(f, 'f', -1, 64)
-			default:
+	v, _ := o.Get("reasoning_effort")
+	if v == nil || v == "auto" {
+		if kw := o.Obj("chat_template_kwargs"); kw != nil {
+			v, _ = kw.Get("reasoning_effort")
+		} else {
+			v = nil
+		}
+	}
+	if v != nil {
+		switch x := v.(type) {
+		case string:
+			levels := map[string]string{"none": "0", "minimal": "0.1", "low": "0.2", "medium": "0.7", "high": "0.9", "xhigh": "0.99", "max": "0.99"}
+			var valid bool
+			effort, valid = levels[strings.TrimSpace(x)]
+			if !valid {
+				return nil, nil, false, fmt.Errorf("unknown reasoning effort %q", x)
+			}
+		case ojson.Number:
+			f, err := strconv.ParseFloat(string(x), 64)
+			if err != nil || f < 0 || f > .99 {
 				return nil, nil, false, fmt.Errorf("invalid reasoning effort")
 			}
+			effort = strconv.FormatFloat(f, 'f', -1, 64)
+		default:
+			return nil, nil, false, fmt.Errorf("invalid reasoning effort")
 		}
 	}
 	var buf strings.Builder

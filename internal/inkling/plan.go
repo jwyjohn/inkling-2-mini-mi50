@@ -9,7 +9,7 @@ func (p *plan) validate() error {
 	}
 	sizes := map[string]uint64{
 		"weights": 1, "live": 1, "saved": 1, "features": featureRows * 4 * hidden * 2, "saved_features": featureRows * 4 * hidden * 2, "winner": 32, "prefill_counter": 8, "prefill_winners": uint64(16 * p.PrefillGrid), "decode_flags": 480, "barrier": 240,
-		"draft.workspace": 1, "draft.block_output": 7 * hidden * 2, "draft.block_barrier": uint64(p.DraftGrid * 4), "draft.kv": 1, "draft.context_scratch": 1, "draft.context_counter": 8, "draft.unary": 7 * 16 * 4, "draft.candidate_ids": 7 * 16 * 8, "draft.projected": 7 * 256 * 2, "draft.edge_probabilities": 1, "draft.selector_counter": 4,
+		"draft.workspace": 1, "draft.block_output": 7 * hidden * 2, "draft.block_barrier": uint64(p.DraftGrid * 4), "draft.kv": draftPlanes * draftWindow * draftRowBytes, "draft.context_scratch": 1, "draft.context_counter": 8, "draft.unary": 7 * 16 * 4, "draft.candidate_ids": 7 * 16 * 8, "draft.projected": 7 * 256 * 2, "draft.edge_probabilities": 1, "draft.selector_counter": 4,
 		"draft.block_weights": 5 * 12 * 8, "draft.embed": 1, "draft.embed_norm": 1, "draft.norm.weight": 1, "draft.freq": 1, "draft.candidate_selector.hidden_projection.weight": 1, "draft.candidate_selector.predecessor_codebook": 1, "draft.candidate_selector.successor_codebook": 1,
 	}
 	for i := 0; i < 5; i++ {

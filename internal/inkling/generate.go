@@ -13,6 +13,7 @@ import (
 )
 
 type session struct {
+	draftSavedStart, draftSavedEnd            int
 	tokens                                    []int32
 	salt                                      string
 	prompt, written, promptWritten, projected int
@@ -106,11 +107,21 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		for at := hit; at < n; {
 			end := min(at+e.p.Chunk, n)
 			program := "main"
-			if end-at <= 8 {
+			switch {
+			case end-at == 1:
+				program = "greedy"
+				if e.scores {
+					program = "decode"
+				}
+			case end-at <= 8:
 				program = "verify"
 			}
 			var err error
-			winner, err = e.target(program, tokens[at:end], at, end < n)
+			// The tail after the last target KV write contains two four-tap
+			// convolutions and a draft feature capture. Their effect must have
+			// aged out before the first DFlash proposal consumes the ring.
+			historyOnly := n-end >= featureRows+6
+			winner, err = e.target(program, tokens[at:end], at, historyOnly)
 			if err != nil {
 				return nil, err
 			}
@@ -148,31 +159,46 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	promptWritten := max(n, inherited)
 	written := promptWritten
-	projected := max(0, n-2048) // Convolution and tap rings have already been restored on a prefix hit.
+
 	var steps []draftStep
 	if replay {
 		steps = old.history
 	}
 	var memo *draftStep
 	prevAnchor := n - 1
-	draftUntil := old.projected
+	// Only a request that actually prepares the draft ring may hand its
+	// frontier to a subsequent request. Sampling and one-token turns can
+	// replace the target session without writing any draft KV.
+	draftUntil := 0
+	draftSavedStart, draftSavedEnd := 0, 0
 	needFirstContext := true
 	prepareContext := func(anchor int) {
-		at := max(0, anchor-2048)
-		if needFirstContext {
-			lower, upper := max(at, draftUntil-2048), min(anchor, draftUntil, hit)
-			if lower < upper {
-				if at < lower {
-					e.projectContext(at, lower)
-				}
-				at = upper
-			}
-			needFirstContext = false
-		} else {
-			at = max(at, projected)
+		first := max(0, anchor-draftWindow)
+		if !needFirstContext {
+			e.projectContext(max(first, draftUntil), anchor)
+			draftUntil = anchor
+			return
+		}
+		at := first
+		liveStart := max(at, old.projected-draftWindow)
+		savedStart := max(at, old.draftSavedStart)
+		savedEnd := min(anchor, hit, liveStart, old.draftSavedEnd)
+		if savedStart < savedEnd {
+			e.projectContext(at, savedStart)
+			e.copyDraftRows(old.draftSavedStart, savedStart, savedEnd, true)
+			at = savedEnd
+		}
+		liveEnd := min(anchor, old.projected, hit)
+		if liveStart < liveEnd {
+			e.projectContext(at, liveStart)
+			at = liveEnd
 		}
 		e.projectContext(at, anchor)
-		projected, draftUntil = anchor, anchor
+		if anchor >= draftWindow {
+			draftSavedStart, draftSavedEnd = first, first+savedDraftRows
+			e.copyDraftRows(first, first, draftSavedEnd, false)
+		}
+		draftUntil, needFirstContext = anchor, false
 	}
 	var lattice table
 	depth := newPolicy(n)
@@ -236,7 +262,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 					if err != nil {
 						return nil, err
 					}
-					projected, latticeStart, available, off = anchor, anchor, limit, 0
+					latticeStart, available, off = anchor, limit, 0
 					path, confidence = lattice.path(0, 0, limit)
 					fresh = round > 0
 				}
@@ -306,7 +332,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		return nil, err
 	}
 	res.DecodeTime = time.Since(decodeStart)
-	e.cache = session{tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, scores: saved, promptWritten: promptWritten, projected: draftUntil, history: steps}
+	e.cache = session{tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, scores: saved, promptWritten: promptWritten, projected: draftUntil, draftSavedStart: draftSavedStart, draftSavedEnd: draftSavedEnd, history: steps}
 	return res, nil
 }
 

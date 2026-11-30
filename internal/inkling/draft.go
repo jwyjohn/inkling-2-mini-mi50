@@ -5,6 +5,32 @@ import (
 	"unsafe"
 )
 
+const (
+	draftWindow    = 2048
+	draftPlanes    = 5 * 2       // five layers, keys and values
+	draftRowBytes  = 8 * 128 * 2 // eight FP16 heads
+	savedDraftRows = 256
+)
+
+// Each K/V plane is a contiguous ring. Keep the oldest part of the first
+// complete window until the next request's prefix match is known.
+func (e *Engine) copyDraftRows(first, start, end int, restore bool) {
+	for start < end {
+		row := start % draftWindow
+		count := min(end-start, draftWindow-row)
+		for plane := 0; plane < draftPlanes; plane++ {
+			live := e.slots["draft.kv"] + uint64((plane*draftWindow+row)*draftRowBytes)
+			saved := e.savedDraft.VA + uint64((plane*savedDraftRows+start-first)*draftRowBytes)
+			src, dst := live, saved
+			if restore {
+				src, dst = dst, src
+			}
+			e.copy(src, dst, uint64(count*draftRowBytes))
+		}
+		start += count
+	}
+}
+
 // Kernarg order matches the gfx906 code objects in kernels/inkling.
 func draftSymbols() map[string]string {
 	m := map[string]string{"contextGemm": "draft12context_gemm", "contextNorm": "draft18context_norm_phase", "contextKV": "draft17packed_context_kv", "contextInstall": "draft15install_context", "block": "draft14resident_blockILb0", "pack": "draft_vocab4pack", "project": "draft_vocab7project", "select": "draft_vocab6select", "edges": "selector_edgesILb0ELb0ELb1ELb1"}

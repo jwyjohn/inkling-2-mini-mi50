@@ -38,6 +38,7 @@ type plan struct {
 }
 
 type Engine struct {
+	savedDraft                                          *kfd.Buffer
 	p                                                   plan
 	q                                                   *kfd.Queue
 	kernels                                             map[string]*kfd.Kernel
@@ -129,7 +130,7 @@ func Open(dir string) (*Engine, error) {
 		b **kfd.Buffer
 		n uint64
 		k kfd.Kind
-	}{{&e.stage, 16 << 20, kfd.GTT}, {&e.metadata, uint64(p.Chunk)*12 + 32, kfd.GTT}, {&e.deviceMetadata, uint64(p.Chunk)*12 + 32, kfd.VRAM}, {&e.out, max(uint64(p.Chunk*hidden), uint64(8*(vocab+hidden+1))) * 4, kfd.VRAM}, {&e.edges, 7 * 16 * 4, kfd.GTT}} {
+	}{{&e.stage, 16 << 20, kfd.GTT}, {&e.metadata, uint64(p.Chunk)*12 + 32, kfd.GTT}, {&e.deviceMetadata, uint64(p.Chunk)*12 + 32, kfd.VRAM}, {&e.out, max(uint64(p.Chunk*hidden), uint64(8*(vocab+hidden+1))) * 4, kfd.VRAM}, {&e.edges, 7 * 16 * 4, kfd.GTT}, {&e.savedDraft, draftPlanes * savedDraftRows * draftRowBytes, kfd.VRAM}} {
 		if err := alloc(a.b, a.n, a.k); err != nil {
 			return nil, err
 		}

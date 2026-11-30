@@ -65,3 +65,8 @@ On a 32 GiB MI50, MATH-500 question 133 was submitted through the native chat en
 | Follow-up | 8,229 | 8,192 | 269.05 (37 new tokens) | 146.74 | 60° |
 
 The recorded HIP cold baseline on the same prompt was 2,175.66 prefill and 118.11 decode tok/s. These are single-conversation measurements. Native throughput at 32K and 128K has not been measured.
+
+
+The draft cache also preserves the oldest 256 rows of the first full DFlash2 window (5 MiB). On a new request it restores only rows covered by the verified target prefix. A turn that generated no draft leaves no draft frontier for the next request. Intermediate target prefill chunks retain the final convolutions and feature captures whenever fewer than 2,062 prompt positions remain.
+
+A cold 8,229-token conversation exercises this chunk boundary. Its 144 output tokens and all prompt IDs matched the isolated vLLM reference. The cold run reached 2,174.44 prefill and 144.43 decode tok/s. An exact replay reused all 8,229 positions and returned the same 144 tokens at 169.03 decode tok/s.
