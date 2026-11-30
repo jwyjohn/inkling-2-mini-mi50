@@ -47,6 +47,13 @@ assert s.count(old) == 1
 s = s.replace(old, old + """            if self._inkling_prefix is not None and self._inkling_prefix.rewind:
                 self._inkling_prefix.record_write(request.num_computed_tokens)
 """)
+# Only advertise a chunk the worker actually saved. Its output tells the
+# scheduler how much suffix is needed to rebuild any missing draft features.
+old = "        sampled_token_ids = model_runner_output.sampled_token_ids"
+at = s.index(old, s.index("    def update_from_output("))
+s = s[:at] + """        if self._inkling_prefix is not None and model_runner_output.inkling_chunk_checkpoint is not None:
+            self._inkling_prefix.record_chunk(model_runner_output.req_ids[0], *model_runner_output.inkling_chunk_checkpoint)
+""" + s[at:]
 old = "        assert request.is_finished()"
 at = s.index(old, s.index("    def _free_request("))
 s = s[:at] + """        if self._inkling_prefix is not None:
@@ -58,6 +65,13 @@ s = s.replace(old, old + """
         if reset_successful and self._inkling_prefix is not None:
             self._inkling_prefix.clear()""")
 p.write_text(s)
+p = Path("/app/vllm/vllm/v1/outputs.py")
+s = p.read_text()
+at = s.index("    @staticmethod", s.index("class ModelRunnerOutput:"))
+p.write_text(s[:at] + """    # Local MI50 chunk boundary and minimum suffix for safely restoring it.
+    inkling_chunk_checkpoint: tuple[int, int] | None = None
+
+""" + s[at:])
 p = Path("/app/vllm/vllm/v1/core/kv_cache_manager.py")
 s = p.read_text()
 old = "            enable_caching=self.enable_caching,"
@@ -254,8 +268,8 @@ s = s.replace(old, """            # Synchronous single-stream positions start at
                 model_kwargs = dict(model_kwargs, inkling_sample_prefill=True, inkling_history_only=history_only,
                                     inkling_prompt_remaining=prompt_remaining)
 """ + old)
-# Restore before any new-request forward. Snapshot only the last prompt
-# chunk, so ordinary decode and speculative verification enqueue no copies.
+# Restore before the new request's forward. Reserve the ordinary prompt
+# checkpoint and let an unused parent bank hold one intermediate boundary.
 old = "            model_output = self._model_forward("
 assert s.count(old) == 1
 s = s.replace(old, """            checkpoint_length = 0
@@ -270,16 +284,26 @@ s = s.replace(old, """            checkpoint_length = 0
                             raise RuntimeError("Prompt checkpoint replay requires one scheduled sampling row")
                         model_kwargs["inkling_replay_prompt"] = True
                     model_kwargs["inkling_sequence_start"] = True
-                if (begin < prompt_len and begin + num_tokens_unpadded == prompt_len
+                if (begin < prompt_len and begin + num_tokens_unpadded <= prompt_len
                         and not model_kwargs.get("inkling_replay_prompt")):
-                    checkpoint_length = prompt_len
+                    checkpoint_length = begin + num_tokens_unpadded
 """ + old)
 at = s.index(old)
 end = s.index("            )\n", at) + len("            )\n")
 s = s[:end] + """            if checkpoint_length:
                 last_id = int(self.input_batch.token_ids_cpu[0, checkpoint_length - 1])
-                self.get_model().prompt_checkpoint.save(checkpoint_length, model_output, last_id)
+                checkpoint = self.get_model().prompt_checkpoint
+                if checkpoint_length == prompt_len:
+                    checkpoint.save(checkpoint_length, model_output, last_id)
+                else:
+                    saved = checkpoint.save_chunk(checkpoint_length, prompt_len,
+                        self.scheduler_config.max_num_batched_tokens, model_output, last_id)
+                    if saved is not None:
+                        model_output._inkling_chunk_checkpoint = saved
 """ + s[end:]
+old = "                req_ids=req_ids_output_copy,"
+assert s.count(old) == 1
+s = s.replace(old, old + '\n                inkling_chunk_checkpoint=getattr(hidden_states, "_inkling_chunk_checkpoint", None),')
 old = "                sample_hidden_states = hidden_states[logits_indices]\n                logits = self.model.compute_logits(sample_hidden_states)"
 assert s.count(old) == 1
 s = s.replace(old, """                if getattr(hidden_states, "_inkling_history_only", False):

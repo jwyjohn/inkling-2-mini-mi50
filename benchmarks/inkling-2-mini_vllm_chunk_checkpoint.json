@@ -1,0 +1,89 @@
+{
+  "previous_commit": "8f254a42d0c373aed3b016e7e4c772f85a296990",
+  "previous_image": "sha256:91dc89db84a719b54d7a55563c0c53c9c489a528705c01e3713fd391f4c4ed5d",
+  "image": "sha256:0decaa9300a34a8f0b710b71e72a8d65bf5d65b9de8ab532647a80bef662de37",
+  "archive_sha256": "64f6502eaa6d4c792547be9f6601b263fa738d2dbe8d850b633925f9325867a4",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One single-stream MATH-500 #133 session on each vLLM image, using the same MI50, W8A8 target and FP16 DFlash2 mounts. The original prompt has 32,768 tokens and asks for the largest angle. Editing one token near the end asks for the smallest angle. Temperature zero, 512 output-token cap, raw top-three output logprobs on the edited request. Each timing is one observation. Prefill TPS counts only newly computed input tokens. Decode TPS excludes the first output token.",
+  "common_prompt_tokens": 32752,
+  "comparison": "Both images returned identical token IDs, text, finish reasons and full API logprobs on both requests. Output IDs for both requests also match the independent Go/KFD reference.",
+  "previous": {
+    "original": {
+      "prompt": 32768,
+      "cached": 0,
+      "computed": 32768,
+      "generated": 150,
+      "output_ids_sha256": "f10b5684f38e5ccf1d563f6758c2a7a5df073db2d7f5c7cd71318fd53f8c5156",
+      "prompt_ids_sha256": "8e452ad231da01e5270da8f7f6189527ccf6471a2d6ebc8420fb43fb8fa6b887",
+      "matched_native_ids": true,
+      "answer": "\\boxed{120^\\circ}",
+      "wall_s": 17.697792,
+      "prefill_s": 16.321299,
+      "prefill_tps": 2007.68,
+      "decode_s": 1.356641,
+      "decode_tps": 109.83,
+      "rounds": 34,
+      "proposed": 180,
+      "accepted": 114
+    },
+    "edit": {
+      "prompt": 32768,
+      "cached": 0,
+      "computed": 32768,
+      "generated": 184,
+      "output_ids_sha256": "9685fffcecdb0a9dff21a15b8907a5cbb5eb2d0cd18d74b787f99bb4616c45d7",
+      "prompt_ids_sha256": "0d33f4d48b0b3624087953467d552fbb32dad5c9660074cf5fd76e6aeffde755",
+      "matched_native_ids": true,
+      "answer": "\\boxed{60^\\circ}",
+      "wall_s": 19.672652,
+      "prefill_s": 16.820944,
+      "prefill_tps": 1948.05,
+      "decode_s": 2.832393,
+      "decode_tps": 64.61,
+      "rounds": 48,
+      "proposed": 195,
+      "accepted": 131
+    }
+  },
+  "current": {
+    "original": {
+      "prompt": 32768,
+      "cached": 0,
+      "computed": 32768,
+      "generated": 150,
+      "output_ids_sha256": "f10b5684f38e5ccf1d563f6758c2a7a5df073db2d7f5c7cd71318fd53f8c5156",
+      "prompt_ids_sha256": "8e452ad231da01e5270da8f7f6189527ccf6471a2d6ebc8420fb43fb8fa6b887",
+      "matched_native_ids": true,
+      "answer": "\\boxed{120^\\circ}",
+      "wall_s": 17.67982,
+      "prefill_s": 16.288988,
+      "prefill_tps": 2011.67,
+      "decode_s": 1.359942,
+      "decode_tps": 109.56,
+      "rounds": 34,
+      "proposed": 180,
+      "accepted": 114
+    },
+    "edit": {
+      "prompt": 32768,
+      "cached": 24576,
+      "computed": 8192,
+      "generated": 184,
+      "output_ids_sha256": "9685fffcecdb0a9dff21a15b8907a5cbb5eb2d0cd18d74b787f99bb4616c45d7",
+      "prompt_ids_sha256": "0d33f4d48b0b3624087953467d552fbb32dad5c9660074cf5fd76e6aeffde755",
+      "matched_native_ids": true,
+      "answer": "\\boxed{60^\\circ}",
+      "wall_s": 7.758823,
+      "prefill_s": 4.901501,
+      "prefill_tps": 1671.32,
+      "decode_s": 2.832404,
+      "decode_tps": 64.61,
+      "rounds": 48,
+      "proposed": 195,
+      "accepted": 131
+    }
+  }
+}

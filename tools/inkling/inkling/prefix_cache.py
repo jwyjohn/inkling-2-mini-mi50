@@ -16,27 +16,29 @@ class SessionPrefix:
         self.written_end = 0
         self.prompt_written_end = 0
         self.parent_end = self.parent_written_end = 0
+        self.parent_min_suffix = 0
 
     def admit(self, request, start=0):
         # Every retained boundary must also be a prefix of the new global KV.
-        parent, parent_written = self.parent_end, self.parent_written_end
+        parent, parent_written, min_suffix = self.parent_end, self.parent_written_end, self.parent_min_suffix
         inherited = 0
         if start:
             n = request.num_prompt_tokens
             primary_replay = start == self.prompt_end - 1 and n == self.prompt_end and (
                 request.prompt_token_ids[-1] == self.tokens[n - 1])
-            parent_replay = start == parent - 1 and n == parent and (
+            parent_replay = not min_suffix and start == parent - 1 and n == parent and (
                 request.prompt_token_ids[-1] == self.tokens[n - 1])
-            if not primary_replay and (start == parent or parent_replay):
+            if not primary_replay and ((start == parent and n - parent >= min_suffix) or parent_replay):
                 inherited = parent_written
             else:
                 inherited = self.written_end if start > self.prompt_end else self.prompt_written_end
             if start >= self.prompt_end and self.prompt_end:
-                parent, parent_written = self.prompt_end, self.prompt_written_end
+                parent, parent_written, min_suffix = self.prompt_end, self.prompt_written_end, 0
         if not start or start < parent:
-            parent = parent_written = 0
+            parent = parent_written = min_suffix = 0
         self.clear()
         self.parent_end, self.parent_written_end = parent, parent_written
+        self.parent_min_suffix = min_suffix
         self.owner = request.request_id
         self.written_end = inherited
         self.prompt_written_end = max(inherited, request.num_prompt_tokens)
@@ -45,11 +47,17 @@ class SessionPrefix:
         # A rejected speculative row still occupies a physical ring slot.
         self.written_end = max(self.written_end, end)
 
+    def record_chunk(self, request_id, end, min_suffix):
+        if self.owner == request_id:
+            self.parent_end = end
+            self.parent_written_end = max(end, self.written_end)
+            self.parent_min_suffix = min_suffix
+
     def finish(self, request):
         if self.owner != request.request_id:
             return
         written_end, prompt_written_end = self.written_end, self.prompt_written_end
-        parent, parent_written = self.parent_end, self.parent_written_end
+        parent, parent_written, min_suffix = self.parent_end, self.parent_written_end, self.parent_min_suffix
         self.clear()
         if (request.status.name not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED")
                 or request.resumable or request.prompt_embeds is not None
@@ -65,6 +73,7 @@ class SessionPrefix:
         self.written_end = written_end if written_end >= end else end + self.rewind
         self.prompt_written_end = prompt_written_end
         self.parent_end, self.parent_written_end = parent, parent_written
+        self.parent_min_suffix = min_suffix
 
     def match(self, request):
         ids = request.prompt_token_ids
@@ -107,7 +116,7 @@ class SessionPrefix:
         # A sibling follow-up can diverge before the latest rewind window.
         # Its parent has a complete snapshot. Compare every ID up to it.
         parent = self.parent_end
-        if parent and len(ids) >= parent and ids[:parent] == self.tokens[:parent]:
+        if parent and len(ids) - parent >= self.parent_min_suffix and ids[:parent] == self.tokens[:parent]:
             return min(limit, parent)
         return 0
 
@@ -187,6 +196,8 @@ class PromptCheckpoint:
         self.sizes = {}
         self.length = 0
         self.parent_length = 0
+        self.parent_min_suffix = 0
+        self.features_ready_at = 0
         self.parent_output = None
         self.reused_prefix = 0
         self.pending_draft_prefix = 0
@@ -228,26 +239,46 @@ class PromptCheckpoint:
                 if isinstance(arg, tuple) and arg in pointers:
                     operands[i] = pointers[arg]
 
-    def save(self, length, hidden, last_token_id=None):
-        self.saved.copy_(self.live, non_blocking=True)
-        if self.features is not None:
-            self.saved_features[:length].copy_(self.features[:length], non_blocking=True)
-        self.last_token_id = last_token_id
-        self.last_hidden = hidden[-1:].clone()
-        self.last_scores = self.last_winner = None
+    def _snapshot_output(self, length, hidden, last_token_id):
+        last_scores = last_winner = history = None
         if self.rewind:
             # The sampler can modify scores and the next step overwrites the
             # mapped host winner. Snapshot the original device values.
             scores = getattr(hidden, "_inkling_block_logits", None)
             if scores is not None:
                 if scores.numel():
-                    self.last_scores = scores[-1:].clone()
+                    last_scores = scores[-1:].clone()
                 winner = getattr(scores, "_inkling_greedy_token", None)
                 if winner is not None:
-                    self.last_winner = winner.clone()
+                    last_winner = winner.clone()
+            history = PromptDraftHistory(length)
+        return last_token_id, hidden[-1:].clone(), last_scores, last_winner, history
+
+    def save(self, length, hidden, last_token_id=None):
+        self.saved.copy_(self.live, non_blocking=True)
+        if self.features is not None:
+            self.saved_features[:length].copy_(self.features[:length], non_blocking=True)
+        (self.last_token_id, self.last_hidden, self.last_scores,
+         self.last_winner, self.draft_history) = self._snapshot_output(length, hidden, last_token_id)
         self.length = length
-        if self.rewind:
-            self.draft_history = PromptDraftHistory(length)
+
+    def save_chunk(self, end, prompt_length, chunk_size, hidden, last_token_id):
+        """Use the spare parent bank for the boundary before the final chunk."""
+        if self.parent_length:
+            return None
+        if getattr(hidden, "_inkling_history_only", False):
+            # DFlash history-only prefill stops at the final KV write. Two
+            # four-tap convolutions must age out before the feature ring fills.
+            self.features_ready_at = end + (len(self.features) + 6 if self.features is not None else 1)
+        if prompt_length - end > chunk_size:
+            return None
+        min_suffix = max(0, self.features_ready_at - end)
+        self.parent_saved.copy_(self.live, non_blocking=True)
+        if self.features is not None and min_suffix < len(self.features):
+            self.parent_features[:end].copy_(self.features[:end], non_blocking=True)
+        self.parent_output = None if min_suffix else self._snapshot_output(end, hidden, last_token_id)
+        self.parent_length, self.parent_min_suffix = end, min_suffix
+        return end, min_suffix
 
     def replay_hidden(self, winner_only):
         hidden = self.last_hidden.view_as(self.last_hidden)
@@ -264,6 +295,7 @@ class PromptCheckpoint:
         return hidden
 
     def begin(self, start, prompt_length=None, last_token_id=None):
+        self.features_ready_at = 0
         if start and not self.length:
             raise RuntimeError("Prefix hit without a resident prompt checkpoint")
         # The scheduler already compared every ID up to start. A speculative
@@ -272,7 +304,7 @@ class PromptCheckpoint:
             (not self.rewind and prompt_length is None)
             or (prompt_length == self.length and last_token_id is not None
                 and last_token_id == self.last_token_id)))
-        parent_replay = (start > 0 and start == self.parent_length - 1
+        parent_replay = (self.parent_output is not None and start > 0 and start == self.parent_length - 1
                          and prompt_length == self.parent_length and last_token_id is not None
                          and last_token_id == self.parent_output[0])
         if parent_replay:
@@ -286,14 +318,20 @@ class PromptCheckpoint:
             replay_last = True
 
         if 0 < start <= self.length:
-            if not replay_last and start == self.parent_length:
+            if (not replay_last and start == self.parent_length and
+                    (not self.parent_min_suffix or (prompt_length is not None and
+                     prompt_length - start >= self.parent_min_suffix))):
                 source, features, count = self.parent_saved, self.parent_features, self.parent_length
+                if self.parent_min_suffix:
+                    self.features_ready_at = start + self.parent_min_suffix
+                    if features is not None and self.parent_min_suffix >= len(features):
+                        count = 0
             else:
                 if not replay_last and start < self.length - self.rewind:
                     raise RuntimeError("Prefix hit exceeds the resident prompt checkpoint")
                 source, features, count = self.saved, self.saved_features, self.length
             self.live.copy_(source, non_blocking=True)
-            if self.features is not None:
+            if self.features is not None and count:
                 self.features[:count].copy_(features[:count], non_blocking=True)
 
         if self.length and start >= self.length:
@@ -302,10 +340,12 @@ class PromptCheckpoint:
             self.saved, self.parent_saved = self.parent_saved, self.saved
             self.saved_features, self.parent_features = self.parent_features, self.saved_features
             self.parent_length = self.length
+            self.parent_min_suffix = 0
             self.parent_output = (self.last_token_id, self.last_hidden, self.last_scores,
                                   self.last_winner, self.draft_history)
         elif not start or start < self.parent_length:
             self.parent_length = 0
+            self.parent_min_suffix = 0
             self.parent_output = None
         if not replay_last:
             self.length = 0
