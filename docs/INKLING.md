@@ -117,6 +117,12 @@ MATH-500 question 133 used 131,072 cold input tokens and requested the top three
 
 On the frozen 32,768-token version of this question, the ordinary greedy endpoint with logprobs disabled reached 2,017.39 prefill and 110.22 decode tok/s. The cold request generated 150 tokens, returned 120° and accepted 114 of 180 draft tokens in 34 verification rounds.
 
+### Logprobs during DFlash2 verification
+
+The host draws tokens and updates penalties in token order. For a scored block it computes each selected row's log-softmax on the CPU while selecting and scoring later rows. Work stops at the correction, EOS, or bonus. The scoring workers finish before the GPU reuses the logits buffer. All GPU launches still use the same queue.
+
+On MATH-500 #133 at 8,192 input tokens, both requests asked for the top three original logprobs. Cold greedy decode rose from 97.56 to 104.93 tok/s. Cold prefill measured 2,244.39 and 2,238.38 tok/s. Switching the same prompt to temperature 1 and top-p 0.9 reused all 8,192 input positions. Sampled decode rose from 91.60 to 99.24 tok/s. All 152 greedy and 156 sampled token IDs and their reported logprobs matched the previous build. Each timing is one request. [Paired scored requests](../benchmarks/inkling-2-mini_block_logprobs.json)
+
 ### Default temperature sampling
 
 On the 8,192-token MATH-500 prompt, the previous single-token sampler reached 2,221.87 prefill and 22.33 decode tok/s at temperature 1. The block verifier and stable radix ordering of the full vocabulary reached 2,237.64 and 66.42 tok/s. Both runs used the same seed and answered 120°. The revised server accepted 115 of 205 proposals. Repeating the prompt with output logprobs reused all 8,192 positions and reproduced all 154 tokens. A separate 64-token continuation with top-k, top-p and min-p matched each draw reconstructed from its reported target probabilities, including 10 tokens below rank one.

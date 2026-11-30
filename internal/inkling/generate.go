@@ -129,9 +129,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			return step
 		}
 		raw := unsafe.Slice((*float32)(unsafe.Add(e.stage.Ptr(), row*vocab*4)), vocab)
-		if !directGreedy {
-			step.Token = sampler.draw(raw, res.Output)
-		}
+		step.Token = sampler.selectToken(raw, id, res.Output, directGreedy)
 		if req.Logprobs >= 0 {
 			step.LogProb, step.Top = sample.LogSoftmaxTop(raw, step.Token, req.Logprobs)
 		}
@@ -192,13 +190,10 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	deliver := func(x model.Step) bool {
 		res.Output++
 		tokens = append(tokens, x.Token)
-		if sampler.history != nil {
-			sampler.history.Observe(x.Token)
-		}
 		if !emit(x) {
 			return false
 		}
-		if !req.IgnoreEOS && res.Output > req.MinTokens && req.StopTokens[x.Token] {
+		if sampler.stops(x.Token, res.Output) {
 			res.Stopped = true
 			res.StopToken = x.Token
 			return false
@@ -368,11 +363,22 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			winners = unsafe.Add(e.stage.Ptr(), len(block)*vocab*4)
 		}
 		verified := unsafe.Slice((*int32)(winners), len(block))
+		var scored []model.Step
+		if req.Logprobs >= 0 {
+			raw := unsafe.Slice((*float32)(e.stage.Ptr()), len(block)*vocab)
+			scored = sampler.scoredBlock(raw, verified, proposed, res.Output, directGreedy)
+			verified = verified[:len(scored)]
+		}
 		prevAccepted = true
 		for i, id := range verified {
 			// A stochastic draw can match beyond the device's greedy rejection.
 			// Sample only the next row conditioned on the committed prefix.
-			step := resultStep(id, i)
+			var step model.Step
+			if scored != nil {
+				step = scored[i]
+			} else {
+				step = resultStep(id, i)
+			}
 			if i < len(proposed) {
 				if step.Token == proposed[i] {
 					res.Accepted++
