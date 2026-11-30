@@ -235,6 +235,11 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		e.scores = !directGreedy || req.Logprobs >= 0
 		if len(req.Params.AllowedTokens) == 0 && limit > 0 {
 			if round > 0 {
+				// A bonus that contradicts the omitted edge is a target
+				// correction, even when the shorter block fully matched.
+				if depth.shortened && depth.bonusID != tokens[anchor] {
+					prevAccepted = false
+				}
 				depth.observe(acceptedLast, tokens[anchor])
 			}
 			memo = nil
@@ -300,7 +305,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 					break
 				}
 			}
-			proposed = depth.choose(path, confidence, suffix, off, fresh)
+			proposed = depth.choose(path, confidence, suffix, off, fresh, anchor)
 			if memo != nil && directGreedy {
 				proposed = memo.trim(proposed)
 			}

@@ -7,23 +7,36 @@ type edgeKey struct {
 	position, confidence int
 }
 type evidence struct{ hits, count int }
+
+const (
+	draftSeconds     = 0.0048
+	schedulerSeconds = 0.0015
+)
+
+type depthEstimate struct {
+	depth    int
+	rate     float64
+	keys     []edgeKey
+	survival [7]float64 // probability of accepting through this position
+}
+
 type policy struct {
-	costs                     [8]float64
-	fullGreedyBlock           bool
-	bins                      map[edgeKey]evidence
-	previous                  []edgeKey
-	bonus                     *edgeKey
-	bonusID                   int32
-	fresh                     bool
-	samples                   int
-	tokens, variance, seconds float64
+	costs                        [8]float64
+	shortPromptGreedy, shortened bool
+	bins                         map[edgeKey]evidence
+	previous                     []edgeKey
+	bonus                        *edgeKey
+	bonusID                      int32
+	fresh                        bool
+	samples                      int
+	tokens, variance, seconds    float64
 }
 
 func newPolicy(anchor int, greedy bool) *policy {
 	short := [8]float64{.0135, .0222, .0254, .0276, .0320, .0345, .0371, .0386}
 	long := [8]float64{.0166, .0352, .0382, .0403, .0492, .0515, .0536, .0551}
 	fraction := min(1., max(0., float64(anchor-8192)/(131072-8192)))
-	p := &policy{fullGreedyBlock: greedy && anchor <= 8192, bins: map[edgeKey]evidence{}}
+	p := &policy{shortPromptGreedy: greedy && anchor <= 8192, bins: map[edgeKey]evidence{}}
 	for i, v := range short {
 		p.costs[i] = v + fraction*(long[i]-v)
 	}
@@ -37,7 +50,7 @@ func (p *policy) observe(accepted int, bonus int32) {
 		delta := reward - p.tokens
 		p.tokens += weight * delta
 		p.variance += weight * (delta*(reward-p.tokens) - p.variance)
-		p.seconds += weight * (p.costs[len(p.previous)] + .0048 + .0015 - p.seconds)
+		p.seconds += weight * (p.costs[len(p.previous)] + draftSeconds + schedulerSeconds - p.seconds)
 	}
 	record := func(k edgeKey, match bool) {
 		v := p.bins[k]
@@ -54,42 +67,64 @@ func (p *policy) observe(accepted int, bonus int32) {
 		record(*p.bonus, p.bonusID == bonus)
 	}
 }
-func (p *policy) best(conf []float64, suffix bool, offset int) (int, float64, []edgeKey) {
-	fixed := .0015 + .0001
+func (p *policy) best(conf []float64, suffix bool, offset int) depthEstimate {
+	fixed := schedulerSeconds + .0001
 	if !suffix && offset == 0 {
-		fixed = .0015 + .0048
+		fixed = schedulerSeconds + draftSeconds
 	}
-	best, rate := 0, 1/(p.costs[0]+fixed)
+	e := depthEstimate{rate: 1 / (p.costs[0] + fixed), keys: make([]edgeKey, len(conf))}
 	expected, survival := 1., 1.
-	keys := make([]edgeKey, len(conf))
 	for i, c := range conf {
 		k := edgeKey{suffix, min((offset+i)/2, 3), min(int(c*8), 7)}
-		keys[i] = k
+		e.keys[i] = k
 		v := p.bins[k]
 		survival *= (4*c + float64(v.hits)) / (4 + float64(v.count))
+		e.survival[i] = survival
 		expected += survival
 		next := expected / (p.costs[i+1] + fixed)
-		if next >= rate {
-			best, rate = i+1, next
+		if next >= e.rate {
+			e.depth, e.rate = i+1, next
 		}
 	}
-	return best, rate, keys
+	return e
+}
+
+// A block with k proposals still emits a bonus token when all k match.
+// Only a match through proposal k+1 can let the longer block emit more.
+func (p *policy) greedyDepth(anchor int, survival []float64) int {
+	full := len(survival)
+	best, saving := full, 0.
+	for k := 4; k < full; k++ {
+		// Keep the five-to-eight-row verifier and its 64-key KV split.
+		if (anchor+k)/64 != (anchor+full)/64 {
+			continue
+		}
+		recovery := draftSeconds + schedulerSeconds + p.costs[full-k-1]
+		net := p.costs[full] - p.costs[k] - survival[k]*recovery
+		if net > saving {
+			best, saving = k, net
+		}
+	}
+	return best
 }
 func (p *policy) refresh(conf []float64, offset int) bool {
 	if p.samples < 8 || offset == 0 {
 		return false
 	}
-	_, rate, _ := p.best(conf, false, offset)
+	rate := p.best(conf, false, offset).rate
 	return rate*p.seconds < p.tokens-2*math.Sqrt(max(0, p.variance)/float64(min(24, p.samples)))
 }
-func (p *policy) choose(path []int32, conf []float64, suffix bool, off int, fresh bool) []int32 {
-	n, _, keys := p.best(conf, suffix, off)
-	if p.fullGreedyBlock && !suffix && off == 0 && n > 0 {
-		n = len(path)
+func (p *policy) choose(path []int32, conf []float64, suffix bool, off int, fresh bool, anchor int) []int32 {
+	e := p.best(conf, suffix, off)
+	n := e.depth
+	p.shortened = false
+	if p.shortPromptGreedy && !suffix && off == 0 && n > 0 {
+		n = p.greedyDepth(anchor, e.survival[:len(path)])
+		p.shortened = n < len(path)
 	}
-	p.previous, p.fresh, p.bonus = keys[:n], fresh, nil
+	p.previous, p.fresh, p.bonus = e.keys[:n], fresh, nil
 	if n < len(path) {
-		p.bonus = &keys[n]
+		p.bonus = &e.keys[n]
 		p.bonusID = path[n]
 	}
 	return path[:n]

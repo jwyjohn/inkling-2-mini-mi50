@@ -1,0 +1,76 @@
+{
+  "previous_commit": "918dbf5fbcbef45fbeb52dc74ff27afa99f99bdc",
+  "previous_image": "sha256:75d98f8cbdebcf7221c1f230922d2f7f91064d2486dee4b14deb27f17fe3e89c",
+  "image": "sha256:ec39d4cdbf46092cecfa842446922e0ae9dc29c18d269663dee651b6f7404cd2",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MATH-500 #133 8,192-token greedy cold request and one exact same-session replay on each build. Same W8A8 target, FP16 DFlash2, mounted pack and MI50 KFD queue. Max output 256. Rates exclude cached prompt tokens and the first output token. Each rate is one request. All rates are tok/s.",
+  "offline": {
+    "trace_sha256": "253986f60ede6598c6e889ad8c952c8156b07ec375a144b9a5bb048fd2d65312",
+    "shortened": 13,
+    "observed_extra_matches_lost": 0,
+    "estimated_verifier_ms_saved": 68.1,
+    "method": "Fixed completed rounds of the earlier full-width 8K greedy trace. Estimate survival from draft confidence and previous edge outcomes. Compare shorter widths within the same five-to-eight-row verifier and 64-key KV partition. Sum the differences between calibrated verifier costs at the selected widths. This is a static estimate on the original anchors."
+  },
+  "requests": {
+    "cold": {
+      "prompt_tokens": 8192,
+      "cached_tokens": 0,
+      "previous_prefill_tps": 2250.37,
+      "prefill_tps": 2242.23,
+      "previous_decode_tps": 118.46,
+      "decode_tps": 124.51,
+      "output_tokens": 152,
+      "rounds": 31,
+      "previous_proposed": 214,
+      "proposed": 182,
+      "accepted": 120,
+      "built_lattices": 31,
+      "cached_lattices": 0,
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "answer": "\\boxed{120^\\circ}"
+    },
+    "replay": {
+      "prompt_tokens": 8192,
+      "cached_tokens": 8192,
+      "previous_prefill_tps": 0.0,
+      "prefill_tps": 0.0,
+      "previous_decode_tps": 149.72,
+      "decode_tps": 149.97,
+      "output_tokens": 152,
+      "rounds": 31,
+      "previous_proposed": 156,
+      "proposed": 155,
+      "accepted": 120,
+      "built_lattices": 0,
+      "cached_lattices": 31,
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "answer": "\\boxed{120^\\circ}"
+    }
+  },
+  "held_out": {
+    "dataset": "GPQA-Diamond",
+    "index": 37,
+    "answer": "C",
+    "historical_baseline": "inkling-2-mini_sampled.json",
+    "historical_image": "sha256:234faac8c682bbd2e5ef687c7aef6d74f49ffdca28ab15882620ed15a9f07c24",
+    "method": "Cold native chat endpoint with the same question, prompt template, temperature zero and 4,096-token budget as the earlier quality check. This historical comparator used a different build. The question was not part of the policy trace.",
+    "prompt_tokens": 170,
+    "prompt_ids_sha256": "b26667e9676672e8456fd39735541eed8ecab0dfe94ad96bc788f3c18c29a07f",
+    "historical_prefill_tps": 931.71,
+    "prefill_tps": 948.07,
+    "historical_decode_tps": 64.81,
+    "decode_tps": 71.21,
+    "historical_output_tokens": 421,
+    "output_tokens": 417,
+    "rounds": 121,
+    "proposed": 616,
+    "accepted": 283,
+    "output_ids_sha256": "24ad485b946a799c9bbb300b19d27c92f5cfc8669f624d1edc7828ead44db55e"
+  },
+  "archive_sha256": "ebe27c2d6b07657195bb75a897e87ef546845ce54c23b45e242e5719ab3fd506"
+}
