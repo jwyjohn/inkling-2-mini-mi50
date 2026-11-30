@@ -1,6 +1,6 @@
 from torch import nn
 
-from .runtime import Engine
+from .runtime import Engine, VOCAB
 
 
 class SingleDecodeMetadata:
@@ -154,6 +154,43 @@ def _plain_greedy(metadata):
 
 def can_use_greedy_winner(metadata):
     return metadata.max_num_logprobs is None and _plain_greedy(metadata)
+
+
+def can_discard_prompt_sample(metadata, sampler):
+    from vllm.v1.sample.logits_processor import BUILTIN_LOGITS_PROCESSORS
+    from vllm.v1.sample.ops.topk_topp_sampler import TopKTopPSampler
+    from vllm.v1.sample.sampler import Sampler, mixed_sample_eligible
+
+    holder = metadata.thinking_budget_state_holder
+    if type(sampler) is not Sampler or (holder is not None and holder.has_tracked_requests()):
+        return False
+    processors = metadata.logitsprocs
+    if any(type(p) not in BUILTIN_LOGITS_PROCESSORS for p in
+           (*processors.non_argmax_invariant, *processors.argmax_invariant)):
+        return False
+    if metadata.all_greedy:
+        return not metadata.generators
+    top = sampler.topk_topp_sampler
+    return (metadata.all_random and type(top) is TopKTopPSampler
+            and top.forward == top.forward_native and not mixed_sample_eligible(metadata, False))
+
+
+def discard_prompt_sample(hidden, metadata, sampler):
+    import torch
+    from vllm.v1.outputs import SamplerOutput
+
+    if metadata.all_random:
+        # vLLM's native random_sample draws one exponential per vocabulary
+        # entry. Keep the draw on its original generator. Bookkeeping applies
+        # vLLM's usual offset correction for a discarded, seeded sample.
+        dtype = torch.float64 if sampler.topk_topp_sampler.use_fp64_gumbel else torch.float32
+        noise = hidden.new_empty((1, VOCAB), dtype=dtype)
+        if metadata.generators:
+            noise[0].exponential_(generator=metadata.generators[0])
+        else:
+            noise.exponential_()
+    return SamplerOutput(sampled_token_ids=hidden[:0].view(torch.int32).view(1, 0),
+                         logprobs_tensors=None)
 
 
 def _gather_greedy_logprobs(scores, sampled, count):

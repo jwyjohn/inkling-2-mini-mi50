@@ -244,6 +244,7 @@ old = "            model_output = self._model_forward("
 assert s.count(old) == 1
 s = s.replace(old, """            # Synchronous single-stream positions start at the scheduler's
             # committed CPU count. Async speculation can correct it on device.
+            discard_prompt_sample = False
             if (self.model_config.hf_config.model_type == "inkling_mi50"
                     and self.speculative_config is not None and not self.use_async_scheduling
                     and num_reqs == 1 and input_ids is not None):
@@ -287,12 +288,20 @@ s = s.replace(old, """            # Synchronous single-stream positions start at
                 prompt_remaining = 0
                 if (num_tokens_unpadded >= 32 and not self.use_async_scheduling
                         and self.model_config.enforce_eager and self.discard_request_mask.np[0]
-                        and not self.input_batch.generators and not scheduler_output.has_structured_output_requests
+                        and not scheduler_output.has_structured_output_requests
                         and not envs.VLLM_COMPUTE_NANS_IN_LOGITS):
-                    from inkling.vllm_model import can_use_greedy_winner
-                    history_only = can_use_greedy_winner(self.input_batch.sampling_metadata)
+                    from inkling.vllm_model import can_discard_prompt_sample, can_use_greedy_winner
+                    metadata = self.input_batch.sampling_metadata
+                    plain_greedy = not self.input_batch.generators and can_use_greedy_winner(metadata)
+                    discard_prompt_sample = plain_greedy or can_discard_prompt_sample(metadata, self.sampler)
                     prompt_remaining = int(self.input_batch.num_prompt_tokens[0]
                         - self.input_batch.num_computed_tokens_cpu[0] - num_tokens_unpadded)
+                    if self._inkling_session_cache and not plain_greedy:
+                        # These requests used to retain a complete checkpoint
+                        # before their final chunk. Its features must already
+                        # be valid at that boundary, even for a one-token read.
+                        prompt_remaining -= self.scheduler_config.max_num_batched_tokens
+                    history_only = discard_prompt_sample and prompt_remaining > 0
                 model_kwargs = dict(model_kwargs, inkling_sample_prefill=True, inkling_history_only=history_only,
                                     inkling_prompt_remaining=prompt_remaining)
 """ + old)
@@ -324,7 +333,9 @@ s = s.replace(old, """            checkpoint_length = 0
 """ + old)
 at = s.index(old)
 end = s.index("            )\n", at) + len("            )\n")
-s = s[:end] + """            if checkpoint_length:
+s = s[:end] + """            if discard_prompt_sample:
+                model_output._inkling_discard_sample = True
+            if checkpoint_length:
                 last_id = int(self.input_batch.token_ids_cpu[0, checkpoint_length - 1])
                 checkpoint = self.get_model().prompt_checkpoint
                 if checkpoint_length == prompt_len:
@@ -340,7 +351,7 @@ assert s.count(old) == 1
 s = s.replace(old, old + '\n                inkling_chunk_checkpoint=getattr(hidden_states, "_inkling_chunk_checkpoint", None),')
 old = "                sample_hidden_states = hidden_states[logits_indices]\n                logits = self.model.compute_logits(sample_hidden_states)"
 assert s.count(old) == 1
-s = s.replace(old, """                if getattr(hidden_states, "_inkling_history_only", False):
+s = s.replace(old, """                if getattr(hidden_states, "_inkling_discard_sample", False):
                     sample_hidden_states, logits = hidden_states, None
                 else:
                     sample_hidden_states = (hidden_states
@@ -359,10 +370,9 @@ s = s.replace(old, """        if grammar_output is not None:
 old = "            sampler_output = self._sample(logits, spec_decode_metadata)"
 assert s.count(old) == 1
 s = s.replace(old, '''            sampler_output = None
-            if getattr(hidden_states, "_inkling_history_only", False):
-                # The single scheduled request has no generated token on this step.
-                sampler_output = SamplerOutput(sampled_token_ids=hidden_states.view(torch.int32).view(1, 0),
-                                               logprobs_tensors=None)
+            if getattr(hidden_states, "_inkling_discard_sample", False):
+                from inkling.vllm_model import discard_prompt_sample
+                sampler_output = discard_prompt_sample(hidden_states, self.input_batch.sampling_metadata, self.sampler)
             elif (grammar_output is None and logits is not None
                     and self.model_config.hf_config.model_type == "inkling_mi50"
                     and (spec_decode_metadata is None or not self.rejection_sampler.synthetic_mode)
@@ -379,7 +389,7 @@ s = s.replace(old, '''            sampler_output = None
                 self.input_batch.update_async_output_token_ids()''')
 old = "                if max_gen_len == 1:\n                    # No spec decode tokens."
 assert s.count(old) == 1
-s = s.replace(old, """                if max_gen_len == 0 and getattr(hidden_states, "_inkling_history_only", False):
+s = s.replace(old, """                if max_gen_len == 0 and getattr(hidden_states, "_inkling_discard_sample", False):
                     assert num_reqs == 1 and len(discard_sampled_tokens_req_indices) == 1
                     self.transfer_event.record()
                     self.transfer_event.synchronize()
