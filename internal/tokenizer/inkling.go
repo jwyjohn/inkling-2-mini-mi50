@@ -6,8 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-func (t *Tokenizer) VocabSize() int   { return len(t.tokens) }
-func (t *Tokenizer) UseInklingSplit() { t.inkling = true }
+func (t *Tokenizer) VocabSize() int { return len(t.tokens) }
 
 // The first five alternatives of the checkpoint's o200k pre-tokenizer. The
 // trailing whitespace alternatives need one-character lookahead, absent in RE2.

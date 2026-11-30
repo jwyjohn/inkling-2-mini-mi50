@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"lfm3-1.7b-mi50/internal/inkling"
-	"lfm3-1.7b-mi50/internal/server"
-	"lfm3-1.7b-mi50/internal/tokenizer"
+	"inkling-2-mini/internal/inkling"
+	"inkling-2-mini/internal/server"
+	"inkling-2-mini/internal/tokenizer"
 )
 
 func main() {

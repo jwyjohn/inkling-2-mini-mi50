@@ -4,26 +4,11 @@ package kernels
 
 import _ "embed"
 
-//go:embed decode.co
-var Decode []byte
-
-//go:embed dspark.co
-var DSpark []byte
-
-//go:embed prefill_attn.co
-var PrefillAttn []byte
-
-//go:embed prefill_attn_exact.co
-var PrefillAttnExact []byte
-
-//go:embed gemm.co
-var Gemm []byte
-
-//go:embed ops.co
-var Ops []byte
-
 //go:embed inkling/libinkling.co
 var Inkling []byte
 
 //go:embed inkling/libinkling_prefill.co
 var InklingPrefill []byte
+
+//go:embed blit.co
+var Blit []byte

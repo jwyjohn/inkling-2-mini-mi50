@@ -1,4 +1,4 @@
-// Package tokenizer implements the LFM3 tokenizer: BPE with GPT-2 byte-level
+// Package tokenizer implements the Inkling tokenizer: BPE with GPT-2 byte-level
 // symbols, a fixed pre-tokenizer split, and literal added tokens.
 package tokenizer
 
@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
-const compiledMagic = "LFM3TOK1"
+const compiledMagic = "INKLTOK1"
 
 // byteLevelTable is GPT-2's bytes_to_unicode mapping: rune -> raw byte.
 func byteLevelTable() map[rune]byte {
@@ -128,7 +126,6 @@ type mergeRule struct {
 
 // Tokenizer encodes and decodes. It is safe for concurrent use after Load.
 type Tokenizer struct {
-	inkling bool
 	tokens  [][]byte
 	flags   []byte
 	whole   map[string]int32
@@ -184,119 +181,6 @@ func Load(b []byte) (*Tokenizer, error) {
 		t.addedBy[a.text[0]] = append(t.addedBy[a.text[0]], i)
 	}
 	return t, nil
-}
-
-func isL(r rune) bool { return unicode.IsLetter(r) }
-func isN(r rune) bool { return unicode.Is(unicode.N, r) }
-func isS(r rune) bool { return unicode.IsSpace(r) }
-
-// splitEnd returns the end of the pre-tokenizer match starting at i. It is a
-// hand-written equivalent of the model's split regex, whose lookahead Go's regexp
-// cannot express:
-//
-//	(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|
-//	 ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
-func splitEnd(s string, i int) int {
-	r0, w0 := utf8.DecodeRuneInString(s[i:])
-	if r0 == '\'' {
-		rest := s[i+1:]
-		if len(rest) > 0 {
-			switch rest[0] {
-			case 's', 'S', 't', 'T', 'm', 'M', 'd', 'D':
-				return i + 2
-			case 'r', 'R':
-				if len(rest) > 1 && (rest[1] == 'e' || rest[1] == 'E') {
-					return i + 3
-				}
-			case 'v', 'V':
-				if len(rest) > 1 && (rest[1] == 'e' || rest[1] == 'E') {
-					return i + 3
-				}
-			case 'l', 'L':
-				if len(rest) > 1 && (rest[1] == 'l' || rest[1] == 'L') {
-					return i + 3
-				}
-			}
-		}
-	}
-	letters := func(j int) int {
-		for j < len(s) {
-			r, w := utf8.DecodeRuneInString(s[j:])
-			if !isL(r) {
-				break
-			}
-			j += w
-		}
-		return j
-	}
-	if isL(r0) {
-		return letters(i + w0)
-	}
-	if r0 != '\r' && r0 != '\n' && !isN(r0) {
-		if e := letters(i + w0); e > i+w0 {
-			return e
-		}
-	}
-	if isN(r0) {
-		j := i + w0
-		for c := 1; c < 3 && j < len(s); c++ {
-			r, w := utf8.DecodeRuneInString(s[j:])
-			if !isN(r) {
-				break
-			}
-			j += w
-		}
-		return j
-	}
-	symbol := func(r rune) bool { return !isS(r) && !isL(r) && !isN(r) }
-	start := i
-	if r0 == ' ' {
-		start = i + 1
-	}
-	if start < len(s) {
-		if r, _ := utf8.DecodeRuneInString(s[start:]); symbol(r) {
-			j := start
-			for j < len(s) {
-				r, w := utf8.DecodeRuneInString(s[j:])
-				if !symbol(r) {
-					break
-				}
-				j += w
-			}
-			for j < len(s) && (s[j] == '\r' || s[j] == '\n') {
-				j++
-			}
-			return j
-		}
-	}
-	// Remaining alternatives start with whitespace; find the run.
-	j := i
-	lastNL := -1
-	var lastW int
-	for j < len(s) {
-		r, w := utf8.DecodeRuneInString(s[j:])
-		if !isS(r) {
-			break
-		}
-		j += w
-		lastW = w
-		if r == '\r' || r == '\n' {
-			lastNL = j
-		}
-	}
-	if j == i {
-		return i + w0 // unreachable for valid text; keeps the scanner advancing
-	}
-	if lastNL >= 0 {
-		return lastNL
-	}
-	if j == len(s) {
-		return j
-	}
-	if j-lastW > i {
-		return j - lastW
-	}
-	return j
 }
 
 type bpeItem struct {
@@ -391,12 +275,7 @@ func (t *Tokenizer) bpe(piece string, out []int32) []int32 {
 func (t *Tokenizer) encodePlain(s string, out []int32) []int32 {
 	s = strings.ToValidUTF8(s, "�")
 	for i := 0; i < len(s); {
-		var e int
-		if t.inkling {
-			e = i + inklingSplit(s[i:])
-		} else {
-			e = splitEnd(s, i)
-		}
+		e := i + inklingSplit(s[i:])
 		out = t.bpe(s[i:e], out)
 		i = e
 	}

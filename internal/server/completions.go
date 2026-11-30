@@ -8,19 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"lfm3-1.7b-mi50/internal/model"
-	"lfm3-1.7b-mi50/internal/ojson"
+	"inkling-2-mini/internal/model"
+	"inkling-2-mini/internal/ojson"
 )
-
-// encodeText tokenizes a text prompt; like the reference tokenizer it starts with BOS
-// unless add_special_tokens is false.
-func (s *Server) encodeText(o *ojson.Object, text string) []int32 {
-	ids := s.Tok.Encode(text)
-	if !s.inkling && boolOf(o, "add_special_tokens", true) {
-		ids = append([]int32{model.BOS}, ids...)
-	}
-	return ids
-}
 
 func (s *Server) promptTokens(o *ojson.Object) ([]int32, error) {
 	v, ok := o.Get("prompt")
@@ -29,7 +19,7 @@ func (s *Server) promptTokens(o *ojson.Object) ([]int32, error) {
 	}
 	switch x := v.(type) {
 	case string:
-		return s.encodeText(o, x), nil
+		return s.Tok.Encode(x), nil
 	case []ojson.Value:
 		if len(x) == 0 {
 			return nil, errors.New("the prompt is empty")
@@ -41,7 +31,7 @@ func (s *Server) promptTokens(o *ojson.Object) ([]int32, error) {
 			return nil, errors.New("only one prompt per request is supported")
 		}
 		if t, isS := x[0].(string); isS {
-			return s.encodeText(o, t), nil
+			return s.Tok.Encode(t), nil
 		}
 		if ids, ok := tokensOf(x[0]); ok {
 			return ids, nil

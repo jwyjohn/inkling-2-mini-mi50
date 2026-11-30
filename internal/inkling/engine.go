@@ -13,8 +13,8 @@ import (
 	"time"
 	"unsafe"
 
-	"lfm3-1.7b-mi50/internal/kfd"
-	"lfm3-1.7b-mi50/kernels"
+	"inkling-2-mini/internal/kfd"
+	"inkling-2-mini/kernels"
 )
 
 const hidden = 2304
@@ -84,7 +84,7 @@ func Open(dir string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	ops, err := d.LoadCodeObject(kernels.Ops)
+	blit, err := d.LoadCodeObject(kernels.Blit)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func Open(dir string) (*Engine, error) {
 			prog = pre
 		}
 		if name == "blit" {
-			prog = ops
+			prog = blit
 		}
 		k, err := prog.KernelWithScratch(sym)
 		if err != nil {

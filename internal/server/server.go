@@ -17,23 +17,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"lfm3-1.7b-mi50/internal/model"
-	"lfm3-1.7b-mi50/internal/ojson"
-	"lfm3-1.7b-mi50/internal/sample"
-	"lfm3-1.7b-mi50/internal/tokenizer"
+	"inkling-2-mini/internal/model"
+	"inkling-2-mini/internal/ojson"
+	"inkling-2-mini/internal/sample"
+	"inkling-2-mini/internal/tokenizer"
 )
 
 // ModelName is the id clients address the model by.
-const ModelName = "LiquidAI/LFM3-1.7B"
+const ModelName = "thinkingmachines/Inkling-2-Mini"
 
 const maxBodyBytes = 1 << 30
-
-// Defaults from the model's generation_config.json, applied as vLLM does.
-const (
-	defaultTemperature = 0.1
-	defaultTopK        = 50
-	defaultRepetition  = 1.1
-)
 
 // Backend generates tokens. The GPU engine implements it; tests use a scripted one.
 type Backend interface {
@@ -45,7 +38,6 @@ type Backend interface {
 type Server struct {
 	modelID    string
 	eos        int32
-	inkling    bool
 	backend    Backend
 	Tok        *tokenizer.Tokenizer
 	MaxContext int
@@ -65,10 +57,10 @@ type jobResult struct {
 	err error
 }
 
-// New starts the GPU worker. KFD queues are not thread-bound, but pinning the worker
+// NewInkling starts the GPU worker. KFD queues are not thread-bound, but pinning the worker
 // keeps its polling loop on one core.
-func New(e Backend, tok *tokenizer.Tokenizer, maxContext int) *Server {
-	s := &Server{modelID: ModelName, eos: model.EOS, backend: e, Tok: tok, MaxContext: maxContext, jobs: make(chan *job, 1024)}
+func NewInkling(e Backend, tok *tokenizer.Tokenizer, maxContext int) *Server {
+	s := &Server{modelID: ModelName, eos: 200006, backend: e, Tok: tok, MaxContext: maxContext, jobs: make(chan *job, 1024)}
 	go s.worker()
 	return s
 }
@@ -91,11 +83,9 @@ func (s *Server) worker() {
 		close(j.steps)
 		if err != nil {
 			log.Printf("generation failed: %v", err)
-		} else if s.inkling {
-			log.Printf("prompt %d (cached %d), prefill %.2f tok/s, decode %.2f tok/s (%d output), %d rounds, %d verified, %d accepted, first draft window reused %d/%d rows, draft lattices %d cached %d built, %d verifier score rows read (%d tail reads)", res.PromptTokens, res.CachedTokens, float64(res.PromptTokens-res.CachedTokens)/max(res.PrefillTime.Seconds(), 1e-9), float64(res.Output-1)/max(res.DecodeTime.Seconds(), 1e-9), res.Output, res.Rounds, res.Verified, res.Accepted, res.DraftWindowReused, res.DraftWindowRows, res.DraftLatticeHits, res.DraftLatticeBuilds, res.VerifyScoreRows, res.VerifyScoreTailReads)
 		} else {
-			log.Printf("prompt %d (cached %d) in %.2f s, output %d at %.1f tok/s, %d rounds, %d verified, %d drafts accepted", res.PromptTokens, res.CachedTokens,
-				res.PrefillTime.Seconds(), res.Output, float64(res.Output)/max(res.DecodeTime.Seconds(), 1e-9), res.Rounds, res.Verified, res.Accepted)
+			log.Printf("prompt %d (cached %d), prefill %.2f tok/s, decode %.2f tok/s (%d output), %d rounds, %d verified, %d accepted, first draft window reused %d/%d rows, draft lattices %d cached %d built, %d verifier score rows read (%d tail reads)", res.PromptTokens, res.CachedTokens, float64(res.PromptTokens-res.CachedTokens)/max(res.PrefillTime.Seconds(), 1e-9), float64(res.Output-1)/max(res.DecodeTime.Seconds(), 1e-9), res.Output, res.Rounds, res.Verified, res.Accepted, res.DraftWindowReused, res.DraftWindowRows, res.DraftLatticeHits, res.DraftLatticeBuilds, res.VerifyScoreRows, res.VerifyScoreTailReads)
+
 		}
 		j.done <- jobResult{res, err}
 	}
@@ -131,7 +121,7 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 
 func (s *Server) models(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{
-		"id": s.modelID, "object": "model", "created": time.Now().Unix(), "owned_by": "lfm3-1.7b-mi50",
+		"id": s.modelID, "object": "model", "created": time.Now().Unix(), "owned_by": "thinkingmachines",
 		"root": s.modelID, "parent": nil, "max_model_len": s.MaxContext,
 	}}})
 }
@@ -245,10 +235,7 @@ func (s *Server) parseOptions(o *ojson.Object, promptLen int) (*genOptions, erro
 	}
 	g := &genOptions{logprobs: -1, skipSpecial: true, stopTokens: map[int32]bool{s.eos: true}}
 	p := &g.params
-	p.Temperature, p.TopP, p.TopK, p.RepetitionPenalty = defaultTemperature, 1, defaultTopK, defaultRepetition
-	if s.inkling {
-		p.Temperature, p.TopK, p.RepetitionPenalty = 1, 0, 1
-	}
+	p.Temperature, p.TopP, p.RepetitionPenalty = 1, 1, 1
 	if v, ok := numOf(o, "temperature"); ok {
 		p.Temperature = float32(v)
 	}

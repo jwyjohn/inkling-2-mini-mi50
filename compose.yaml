@@ -1,0 +1,24 @@
+name: inkling-2-mini
+services:
+  go:
+    image: local/inkling-2-mini:go-mi50
+    pull_policy: never
+    container_name: inkling-2-mini-go
+    restart: unless-stopped
+    user: "65534:65534"
+    group_add:
+      - "${INKLING_RENDER_GID:-992}"
+      - "${INKLING_VIDEO_GID:-44}"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    read_only: true
+    ports:
+      - "0.0.0.0:16001:8000"
+    volumes:
+      - type: bind
+        source: ${INKLING_MODEL_DIR:-./models/kfd-channel}
+        target: /models/inkling-2-mini
+        read_only: true
+        bind:
+          create_host_path: false

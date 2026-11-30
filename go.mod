@@ -1,3 +1,3 @@
-module lfm3-1.7b-mi50
+module inkling-2-mini
 
 go 1.27

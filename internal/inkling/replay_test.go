@@ -3,8 +3,8 @@ package inkling
 import (
 	"testing"
 
-	"lfm3-1.7b-mi50/internal/model"
-	"lfm3-1.7b-mi50/internal/sample"
+	"inkling-2-mini/internal/model"
+	"inkling-2-mini/internal/sample"
 )
 
 func TestReplayCorrectionIsReturnedByBonus(t *testing.T) {

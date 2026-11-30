@@ -1,142 +1,13 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"lfm3-1.7b-mi50/internal/chat"
-	"lfm3-1.7b-mi50/internal/model"
-	"lfm3-1.7b-mi50/internal/ojson"
+	"inkling-2-mini/internal/model"
 )
-
-// chatPrompt renders and tokenizes a chat request. The returned bool is whether the
-// prompt ends inside an open <think> block.
-func (s *Server) chatPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, error) {
-	if s.inkling {
-		return s.inklingPrompt(o)
-	}
-	messages := o.Arr("messages")
-	if len(messages) == 0 {
-		return nil, nil, false, errors.New("messages is required")
-	}
-	tools := o.Arr("tools")
-	tc, _ := o.Get("tool_choice")
-	switch x := tc.(type) {
-	case string:
-		switch x {
-		case "none":
-			tools = nil
-		case "auto":
-		default:
-			return nil, nil, false, fmt.Errorf("tool_choice %q is not supported by this server", x)
-		}
-	case *ojson.Object:
-		return nil, nil, false, errors.New("a named tool_choice is not supported by this server")
-	}
-	opt := chat.Options{AddGenerationPrompt: boolOf(o, "add_generation_prompt", true), EnableThinking: true}
-	if kw := o.Obj("chat_template_kwargs"); kw != nil {
-		opt.EnableThinking = boolOf(kw, "enable_thinking", true)
-		opt.PreserveThinking = boolOf(kw, "preserve_thinking", false)
-	}
-	normalized, err := normalizeMessages(messages)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	tools = normalizeTools(tools)
-	text, err := chat.Render(normalized, tools, opt)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	return s.Tok.Encode(text), tools, opt.EnableThinking && opt.AddGenerationPrompt, nil
-}
-
-// normalizeTools puts each function definition in the field order vLLM's request model
-// serializes: name, description, parameters (null when absent), then anything else. The
-// template prints these fields, so the order is part of the prompt.
-func normalizeTools(tools []ojson.Value) []ojson.Value {
-	out := make([]ojson.Value, len(tools))
-	for i, tv := range tools {
-		t, ok := tv.(*ojson.Object)
-		fn := t.Obj("function")
-		if !ok || fn == nil {
-			out[i] = tv
-			continue
-		}
-		nf := ojson.NewObject()
-		for _, k := range []string{"name", "description", "parameters"} {
-			v, _ := fn.Get(k)
-			nf.Set(k, v)
-		}
-		for _, k := range fn.Keys {
-			if _, done := nf.Get(k); !done {
-				nf.Set(k, fn.Vals[k])
-			}
-		}
-		nt := ojson.NewObject()
-		for _, k := range t.Keys {
-			nt.Set(k, t.Vals[k])
-		}
-		nt.Set("function", nf)
-		out[i] = nt
-	}
-	return out
-}
-
-// normalizeMessages parses tool-call arguments to objects, as vLLM does before it
-// applies the template.
-func normalizeMessages(messages []ojson.Value) ([]ojson.Value, error) {
-	out := make([]ojson.Value, len(messages))
-	for i, mv := range messages {
-		m, ok := mv.(*ojson.Object)
-		if !ok {
-			return nil, fmt.Errorf("message %d is not an object", i)
-		}
-		out[i] = m
-		calls := m.Arr("tool_calls")
-		if len(calls) == 0 {
-			continue
-		}
-		copied := ojson.NewObject()
-		for _, k := range m.Keys {
-			copied.Set(k, m.Vals[k])
-		}
-		fixed := make([]ojson.Value, len(calls))
-		for ci, cv := range calls {
-			fixed[ci] = cv
-			c, _ := cv.(*ojson.Object)
-			fn := c.Obj("function")
-			if fn == nil {
-				continue
-			}
-			args, _ := fn.Get("arguments")
-			raw, isStr := args.(string)
-			if !isStr {
-				continue
-			}
-			parsed, err := ojson.Parse([]byte(raw))
-			if err != nil {
-				return nil, fmt.Errorf("message %d: tool call arguments are not valid JSON: %w", i, err)
-			}
-			nf := ojson.NewObject()
-			for _, k := range fn.Keys {
-				nf.Set(k, fn.Vals[k])
-			}
-			nf.Set("arguments", parsed)
-			nc := ojson.NewObject()
-			for _, k := range c.Keys {
-				nc.Set(k, c.Vals[k])
-			}
-			nc.Set("function", nf)
-			fixed[ci] = nc
-		}
-		copied.Set("tool_calls", fixed)
-		out[i] = copied
-	}
-	return out, nil
-}
 
 func (s *Server) tokenize(w http.ResponseWriter, r *http.Request) {
 	o, err := readBody(w, r)
@@ -146,7 +17,7 @@ func (s *Server) tokenize(w http.ResponseWriter, r *http.Request) {
 	}
 	var ids []int32
 	if _, hasMsgs := o.Get("messages"); hasMsgs {
-		ids, _, _, err = s.chatPrompt(o)
+		ids, err = s.chatPrompt(o)
 	} else {
 		ids, err = s.promptTokens(o)
 	}
@@ -204,24 +75,13 @@ func (s *Server) chatLogprob(st model.Step, g *genOptions) chatContentLogprob {
 	return e
 }
 
-func toolCallJSON(index int, c *ToolCall, args string) map[string]any {
-	fn := map[string]any{"arguments": args}
-	entry := map[string]any{"index": index, "function": fn}
-	if c != nil {
-		fn["name"] = c.Name
-		entry["id"] = c.ID
-		entry["type"] = "function"
-	}
-	return entry
-}
-
 func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	o, err := readBody(w, r)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	prompt, tools, thinking, err := s.chatPrompt(o)
+	prompt, err := s.chatPrompt(o)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -236,13 +96,12 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newID("chatcmpl-")
 	created := time.Now().Unix()
-	parser := NewOutputParser(thinking, tools, func() string { return newID("chatcmpl-tool-") })
 	j := s.submit(r, g.request(prompt))
 	track := newTextTracker(s.Tok, g)
 
 	inklingThought := false
 	push := func(id int32) string {
-		if s.inkling && s.Tok.IsSpecial(id) {
+		if s.Tok.IsSpecial(id) {
 			switch string(s.Tok.TokenBytes(id)) {
 			case "<|content_thinking|>":
 				inklingThought = true
@@ -257,27 +116,15 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		return track.push(id)
 	}
-	feed := func(text string) []Event {
-		if !s.inkling {
-			return parser.Feed(text)
-		}
-		if text == "" {
-			return nil
-		}
-		if inklingThought {
-			return []Event{{Reasoning: text}}
-		}
-		return []Event{{Content: text}}
-	}
-
 	if !g.stream {
 		var reasoning, content strings.Builder
 		var ids []int32
 		var lps []chatContentLogprob
-		apply := func(events []Event) {
-			for _, ev := range events {
-				reasoning.WriteString(ev.Reasoning)
-				content.WriteString(ev.Content)
+		write := func(text string) {
+			if inklingThought {
+				reasoning.WriteString(text)
+			} else {
+				content.WriteString(text)
 			}
 		}
 		for st := range j.steps {
@@ -285,13 +132,12 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if g.logprobs >= 0 {
 				lps = append(lps, s.chatLogprob(st, g))
 			}
-			apply(feed(push(st.Token)))
+			write(push(st.Token))
 			if track.hit != "" {
 				j.cancel.Store(true)
 			}
 		}
-		apply(feed(track.flush()))
-		apply(parser.Finish())
+		write(track.flush())
 		result := <-j.done
 		if result.err != nil {
 			writeError(w, 500, result.err.Error())
@@ -307,16 +153,6 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		if reasoning.Len() > 0 {
 			msg["reasoning"] = reasoning.String()
-		}
-		if len(parser.calls) > 0 {
-			calls := make([]any, len(parser.calls))
-			for i, c := range parser.calls {
-				calls[i] = map[string]any{"id": c.ID, "type": "function", "function": map[string]any{"name": c.Name, "arguments": c.Args}}
-			}
-			msg["tool_calls"] = calls
-			if reason == "stop" {
-				reason = "tool_calls"
-			}
 		}
 		choice := map[string]any{"index": 0, "message": msg, "logprobs": nil, "finish_reason": reason, "stop_reason": stopReason}
 		if g.logprobs >= 0 {
@@ -354,29 +190,15 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	send(map[string]any{"role": "assistant", "content": ""}, nil, nil, nil, nil, 0)
 	n := 0
-	anyTool := false
-	emit := func(events []Event, ids []int32, lp any) bool {
-		sent := false
-		for _, ev := range events {
-			delta := map[string]any{}
-			switch {
-			case ev.Reasoning != "":
-				delta["reasoning"] = ev.Reasoning
-			case ev.Content != "":
-				delta["content"] = ev.Content
-			case ev.ToolStart != nil:
-				anyTool = true
-				delta["tool_calls"] = []any{toolCallJSON(ev.ToolIndex, ev.ToolStart, "")}
-			case ev.ToolArgs != "":
-				delta["tool_calls"] = []any{toolCallJSON(ev.ToolIndex, nil, ev.ToolArgs)}
-			default:
-				continue
-			}
-			send(delta, nil, nil, lp, ids, n)
-			ids, lp = nil, nil
-			sent = true
+	emit := func(text string, ids []int32, lp any) {
+		if text == "" && (ids == nil || (!g.tokenIDs && lp == nil)) {
+			return
 		}
-		return sent
+		field := "content"
+		if inklingThought && text != "" {
+			field = "reasoning"
+		}
+		send(map[string]any{field: text}, nil, nil, lp, ids, n)
 	}
 	for st := range j.steps {
 		n++
@@ -389,12 +211,10 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			lp = map[string]any{"content": []chatContentLogprob{s.chatLogprob(st, g)}}
 		}
 		ids := []int32{st.Token}
-		if !emit(feed(text), ids, lp) && (g.tokenIDs || lp != nil) {
-			send(map[string]any{"content": ""}, nil, nil, lp, ids, n)
-		}
+
+		emit(text, ids, lp)
 	}
-	emit(feed(track.flush()), nil, nil)
-	emit(parser.Finish(), nil, nil)
+	emit(track.flush(), nil, nil)
 	result := <-j.done
 	if result.err != nil {
 		sendSSE(w, f, map[string]any{"error": map[string]any{"message": result.err.Error(), "code": 500}})
@@ -404,9 +224,6 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	reason, stopReason := s.finishReason(result.res, track.hit != "")
 	if track.hit != "" {
 		stopReason = track.hit
-	}
-	if anyTool && reason == "stop" {
-		reason = "tool_calls"
 	}
 	send(map[string]any{}, reason, stopReason, nil, nil, n)
 	if g.includeUsage {

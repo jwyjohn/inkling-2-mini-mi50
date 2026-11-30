@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"lfm3-1.7b-mi50/internal/model"
+	"inkling-2-mini/internal/model"
 )
 
 func TestChunkCheckpointNeedsCompleteFeatures(t *testing.T) {

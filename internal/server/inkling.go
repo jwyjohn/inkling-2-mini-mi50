@@ -2,28 +2,18 @@ package server
 
 import (
 	"fmt"
-	"lfm3-1.7b-mi50/internal/ojson"
-	"lfm3-1.7b-mi50/internal/tokenizer"
+	"inkling-2-mini/internal/ojson"
 	"strconv"
 	"strings"
 )
 
-func NewInkling(e Backend, tok *tokenizer.Tokenizer, context int) *Server {
-	tok.UseInklingSplit()
-	s := New(e, tok, context)
-	s.modelID = "thinkingmachines/Inkling-2-Mini"
-	s.eos = 200006
-	s.inkling = true
-	return s
-}
-
-func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, error) {
+func (s *Server) chatPrompt(o *ojson.Object) ([]int32, error) {
 	messages := o.Arr("messages")
 	if len(messages) == 0 {
-		return nil, nil, false, fmt.Errorf("messages is required")
+		return nil, fmt.Errorf("messages is required")
 	}
 	if len(o.Arr("tools")) > 0 {
-		return nil, nil, false, fmt.Errorf("Inkling chat supports text messages")
+		return nil, fmt.Errorf("Inkling chat supports text messages")
 	}
 	effort := "0.9"
 	v, _ := o.Get("reasoning_effort")
@@ -41,16 +31,16 @@ func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, e
 			var valid bool
 			effort, valid = levels[strings.TrimSpace(x)]
 			if !valid {
-				return nil, nil, false, fmt.Errorf("unknown reasoning effort %q", x)
+				return nil, fmt.Errorf("unknown reasoning effort %q", x)
 			}
 		case ojson.Number:
 			f, err := strconv.ParseFloat(string(x), 64)
 			if err != nil || f < 0 || f > .99 {
-				return nil, nil, false, fmt.Errorf("invalid reasoning effort")
+				return nil, fmt.Errorf("invalid reasoning effort")
 			}
 			effort = strconv.FormatFloat(f, 'f', -1, 64)
 		default:
-			return nil, nil, false, fmt.Errorf("invalid reasoning effort")
+			return nil, fmt.Errorf("invalid reasoning effort")
 		}
 	}
 	var buf strings.Builder
@@ -63,12 +53,12 @@ func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, e
 	for _, v := range messages {
 		m, ok := v.(*ojson.Object)
 		if !ok {
-			return nil, nil, false, fmt.Errorf("invalid message")
+			return nil, fmt.Errorf("invalid message")
 		}
 		role := m.Str("role")
 		prefix, valid := roles[role]
 		if !valid || len(m.Arr("tool_calls")) != 0 {
-			return nil, nil, false, fmt.Errorf("Inkling chat supports system, user and assistant text messages")
+			return nil, fmt.Errorf("Inkling chat supports system, user and assistant text messages")
 		}
 		if role != "system" && !emitted {
 			writeEffort()
@@ -102,16 +92,16 @@ func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, e
 					write("<|content_text|>", v)
 				case *ojson.Object:
 					if kind := v.Str("type"); kind != "" && kind != "text" && kind != "input_text" {
-						return nil, nil, false, fmt.Errorf("unsupported content part %s", kind)
+						return nil, fmt.Errorf("unsupported content part %s", kind)
 					}
 					write("<|content_text|>", v.Str("text"))
 				default:
-					return nil, nil, false, fmt.Errorf("invalid content")
+					return nil, fmt.Errorf("invalid content")
 				}
 			}
 		case nil:
 		default:
-			return nil, nil, false, fmt.Errorf("invalid content")
+			return nil, fmt.Errorf("invalid content")
 		}
 		if role == "assistant" {
 			buf.WriteString("<|content_model_end_sampling|>")
@@ -120,5 +110,5 @@ func (s *Server) inklingPrompt(o *ojson.Object) ([]int32, []ojson.Value, bool, e
 	if !emitted {
 		writeEffort()
 	}
-	return s.Tok.Encode(buf.String()), nil, false, nil
+	return s.Tok.Encode(buf.String()), nil
 }
