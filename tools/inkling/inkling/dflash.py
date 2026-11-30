@@ -45,7 +45,7 @@ class DFlashProposer:
             os.getenv("INKLING_DRAFT_MODEL", "/models/Inkling-2-Mini-DFlash2")
         )
         self.max_len = vllm_config.model_config.max_model_len
-        self.sequence_id = -1
+        self.kv_sequence_id = -1
         self.cached_until = 0
         self.previous_anchor = -1
         self.lattice_anchor = -BLOCK
@@ -290,11 +290,11 @@ class DFlashProposer:
 
     def _context(self, engine, anchor):
         first = start = max(0, anchor - WINDOW)
-        continuing = engine.sequence_id == self.sequence_id and self.cached_until <= anchor
+        continuing = engine.sequence_id == self.kv_sequence_id and self.cached_until <= anchor
         checkpoint = engine.prompt_checkpoint
         if continuing:
             start = max(start, self.cached_until)
-        elif engine.sequence_id > self.sequence_id and checkpoint is not None:
+        elif engine.sequence_id > self.kv_sequence_id and checkpoint is not None:
             # cached_until is the physical frontier. The target may have
             # confirmed a shorter prefix on any number of intervening turns.
             shared = min(anchor, checkpoint.draft_shared_until)
@@ -318,7 +318,7 @@ class DFlashProposer:
             if self.saved_context is not None and anchor >= WINDOW:
                 self.saved_end = first + self.saved_context.shape[2]
                 self._copy_saved_context(first, self.saved_end, restore=False)
-        self.sequence_id = engine.sequence_id
+        self.kv_sequence_id = engine.sequence_id
         self.cached_until = anchor
         if checkpoint is not None:
             checkpoint.draft_shared_until = anchor
@@ -490,6 +490,9 @@ class DFlashProposer:
             self.policy.observe(len(sampled) - 1, anchor_id)
         else:
             self.policy.start_sequence(anchor, compact_greedy)
+            # A new sequence can start with a suffix proposal before it ever
+            # looks up a table or projects a new draft window.
+            self.lattice = None
         self.previous_anchor = anchor
         self.last_sequence = seq
 
@@ -518,7 +521,7 @@ class DFlashProposer:
             # remaining mask positions, even when the new anchor is shortlisted.
             if (same_round and len(sampled) - 1 == len(self.policy.previous)
                     and (self.policy.shortened_bonus is None or self.policy.shortened_bonus == anchor_id)
-                    and self.sequence_id == seq and self.lattice is not None
+                    and self.lattice is not None
                     and 0 < offset < len(self.lattice)):
                 rank = next(
                     (r for r, edge in enumerate(self.lattice[offset - 1])
@@ -543,13 +546,13 @@ class DFlashProposer:
 
     @torch.inference_mode()
     def _fresh_proposal(self, anchor_id, anchor, limit, stop_ids, fresh, defer_readback, step):
-        self._context(self.engine, anchor)
         self.lattice_anchor = anchor
         if step is not None and step.lattice is not None:
-            # Keep the live draft KV current for a later divergent turn. Only
-            # the immutable CPU shortlist for this exact target history is reused.
             self.lattice = step.lattice
         else:
+            # Only the draft network consumes projected KV. On a later miss
+            # bring the physical window up to this anchor from target features.
+            self._context(self.engine, anchor)
             hidden = self._block(anchor_id, anchor)
             self.lattice = self._score_lattice(
                 self.engine, hidden, anchor_id, limit, defer_readback=defer_readback)

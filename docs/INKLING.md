@@ -62,6 +62,10 @@ On MATH-500 #133, the greedy vLLM verifier accepted 120 of 182 proposals over 31
 
 The vLLM worker keeps the parent's DFlash2 candidate history alongside its prompt checkpoint. On a return to that prompt it checks the committed tokens, stop IDs and draft limit at each round. A matching prior rejection can be emitted by the verifier's bonus row when the row group and global KV partition stay the same.
 
+The worker projects draft KV when it has to build a new candidate table. A table hit leaves the physical draft window at its last projected position. If a later round misses, the proposer restores the shared rows and projects the missing target features through the current anchor.
+
+On one 32K MATH-500 conversation, a one-token extension reused all 32,768 prompt positions. Returning to the parent saved 28 draft KV projection calls (27 short and one batched). Both builds made 34 target verification calls and produced the same 150 tokens. Replay decode was 130.65 tok/s before and 130.59 after. A 24-token retry resumed the draft network twice and matched all 24 previous token IDs. Cold prefill/decode was 2,015.16/110.07 tok/s before and 2,013.18/110.07 after. [Request timings and projection counts](../benchmarks/inkling-2-mini_vllm_draft_window.json)
+
 In one 8K MATH-500 conversation, a one-token follow-up reused the original 8,192 positions. Returning to the parent then ran zero draft blocks, down from 31. Both versions ran 31 target verification blocks and produced the same 152 tokens. Parent replay decode increased from 124.23 to 149.39 tok/s. Cold prefill/decode measured 2,172.27/124.53 and 2,164.01/124.48 tok/s respectively. [Paired vLLM replay measurements](../benchmarks/inkling-2-mini_vllm_parent.json)
 
 With DFlash2 active, an ordinary sampled prefill of 9 to 31 input rows can use the existing verifier backbone in consecutive groups of up to eight. Each group writes target KV, convolution history and draft features on the same stream. Only the final hidden row needs vocabulary scores. Requests for prompt logprobs retain the full-row path.
