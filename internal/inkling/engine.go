@@ -37,7 +37,10 @@ type plan struct {
 	Softcap                       float32
 }
 
+type snapshotBuffers struct{ state, features uint64 }
+
 type Engine struct {
+	currentSnapshot, parentSnapshot                     snapshotBuffers
 	savedDraft                                          *kfd.Buffer
 	p                                                   plan
 	q                                                   *kfd.Queue
@@ -157,6 +160,20 @@ func Open(dir string) (*Engine, error) {
 			return nil, fmt.Errorf("invalid slot %s", name)
 		}
 		e.slots[name] = e.buffers[r[0]].VA + r[1]
+	}
+	e.currentSnapshot = snapshotBuffers{e.slots["saved"], e.slots["saved_features"]}
+	for _, part := range []struct {
+		name string
+		dst  *uint64
+	}{
+		{"saved", &e.parentSnapshot.state}, {"saved_features", &e.parentSnapshot.features},
+	} {
+		slot := p.Slots[part.name]
+		extra, err := d.Alloc(p.Buffers[slot[0]].Size-slot[1], kfd.VRAM)
+		if err != nil {
+			return nil, fmt.Errorf("parent checkpoint %s: %w", part.name, err)
+		}
+		*part.dst = extra.VA
 	}
 	patches := map[uint64][][2]uint64{}
 	for _, r := range p.Fixups {
