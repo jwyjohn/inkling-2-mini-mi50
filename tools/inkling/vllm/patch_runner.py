@@ -305,13 +305,14 @@ s = s.replace(old, '''            sampler_output = None
                 # The single scheduled request has no generated token on this step.
                 sampler_output = SamplerOutput(sampled_token_ids=hidden_states.view(torch.int32).view(1, 0),
                                                logprobs_tensors=None)
-            elif grammar_output is None and (
-                (spec_decode_metadata is None and getattr(logits, "_inkling_greedy_token", None) is not None)
-                or (spec_decode_metadata is not None and getattr(logits, "_inkling_verified_tokens", None) is not None
-                    and not self.rejection_sampler.synthetic_mode)
-            ):
+            elif (grammar_output is None and logits is not None
+                    and self.model_config.hf_config.model_type == "inkling_mi50"
+                    and (spec_decode_metadata is None or not self.rejection_sampler.synthetic_mode)
+                    and (self.input_batch.sampling_metadata.max_num_logprobs is None
+                         or not self.use_async_scheduling)):
                 from inkling.vllm_model import sample_decode_greedy
-                sampler_output = sample_decode_greedy(logits, self.input_batch.sampling_metadata, spec_decode_metadata)
+                sampler_output = sample_decode_greedy(
+                    logits, self.input_batch.sampling_metadata, spec_decode_metadata, self.sampler)
             if sampler_output is None:
                 if getattr(logits, "_inkling_winner_only", False):
                     logits = self.model.compute_logits(hidden_states.view_as(hidden_states))

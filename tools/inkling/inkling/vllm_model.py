@@ -65,13 +65,12 @@ def build_verification_metadata(input_ids):
     )
 
 
-def can_use_greedy_winner(metadata):
+def _plain_greedy(metadata):
     from vllm.v1.sample.logits_processor.builtin import (
         LogitBiasLogitsProcessor, MinTokensLogitsProcessor,
     )
 
-    if (not metadata.all_greedy or not metadata.no_penalties
-            or metadata.max_num_logprobs is not None or metadata.logprob_token_ids
+    if (not metadata.all_greedy or not metadata.no_penalties or metadata.logprob_token_ids
             or metadata.allowed_token_ids_mask is not None or metadata.bad_words_token_ids):
         return False
     holder = metadata.thinking_budget_state_holder
@@ -86,20 +85,54 @@ def can_use_greedy_winner(metadata):
     return True
 
 
-def sample_decode_greedy(logits, metadata, spec=None):
+def can_use_greedy_winner(metadata):
+    return metadata.max_num_logprobs is None and _plain_greedy(metadata)
+
+
+def _gather_greedy_logprobs(scores, sampled, count):
+    import torch
+    from vllm.v1.outputs import LogprobsTensors
+
+    # RejectionSampler.parse_output removes the -1 slots after the first
+    # correction. Use a valid vocabulary index for the gathers in those slots.
+    ids = sampled.reshape(-1, 1).long().clamp_min_(0)
+    chosen = scores.gather(1, ids)
+    top_scores, top_ids = scores.topk(count, dim=-1)
+    # vLLM includes ties when ranking the sampled token. With at most eight
+    # rows the eager reduction avoids compiling a rank kernel on the first call.
+    ranks = (scores >= chosen).sum(dim=-1)
+    return LogprobsTensors(
+        torch.cat((ids, top_ids), dim=1).int(),
+        torch.cat((chosen, top_scores), dim=1),
+        ranks,
+    )
+
+
+def sample_decode_greedy(logits, metadata, spec, sampler):
     from vllm.v1.outputs import SamplerOutput
+
+    count = metadata.max_num_logprobs
+    if count is not None and (sampler.logprobs_mode != "raw_logprobs"
+                              or not 0 <= count <= logits.shape[-1] or not logits.shape[-1]):
+        return None
     if spec is None:
         sampled = getattr(logits, "_inkling_greedy_token", None)
-        if sampled is None or any(metadata.spec_token_ids or []):
+        if len(logits) != 1 or (sampled is None and count is None) or any(metadata.spec_token_ids or []):
             return None
     else:
         sampled = getattr(logits, "_inkling_verified_tokens", None)
         if (sampled is None or spec.num_draft_tokens != [len(logits) - 1]
                 or spec.max_spec_len + 1 != len(logits)):
             return None
-    if not can_use_greedy_winner(metadata):
+    if not _plain_greedy(metadata):
         return None
-    return SamplerOutput(sampled_token_ids=sampled, logprobs_tensors=None)
+    if sampled is None:
+        # Short prefill groups publish only the final vocabulary row.
+        sampled = logits.argmax(dim=-1, keepdim=True).int()
+    logprobs = None
+    if count is not None:
+        logprobs = _gather_greedy_logprobs(sampler.compute_logprobs(logits), sampled, count)
+    return SamplerOutput(sampled_token_ids=sampled, logprobs_tensors=logprobs)
 
 
 class InklingMI50ForCausalLM(nn.Module):

@@ -68,6 +68,10 @@ With DFlash2 active, an ordinary sampled prefill of 9 to 31 input rows can use t
 
 On a follow-up containing the full assistant reasoning, 8,343 of 8,369 input tokens hit the cache. The 26 remaining rows ran in groups of 8, 8, 8 and 2. After the logprobs path had been used once on each server, follow-up prefill fell from 175.85 to 134.88 ms and wall time from 679.87 to 638.78 ms. Both builds produced the same 58 tokens. The previous vLLM build and the grouped build had identical top-three order at 41 of 58 positions. The grouped vLLM and Go/KFD controls agreed on all 58 top-three orders, with a maximum common logprob difference of 0.00000191. [Short follow-up timings and score comparison](../benchmarks/inkling-2-mini_vllm_short_prefill.json)
 
+For synchronous greedy requests with raw output logprobs, vLLM consumes the target verifier's accepted IDs through the first correction or bonus. It gathers the requested scores from the full target logits and uses the same tie-inclusive rank as the vLLM sampler. Temperature sampling, active penalties, grammar constraints and processed scores use the ordinary sampler.
+
+On the same 8,369-token follow-up, the first top-three request after server startup took 2.453 s, down from 3.258 s. Decode on this request went from 33.73 to 38.29 tok/s. After warm-up it went from 118.71 to 119.37 tok/s. Both versions reused 8,343 prompt tokens and returned identical token IDs and top-three logprobs for all 58 positions. The ordinary 8K cold turn measured 2,167.01 prefill and 124.13 decode tok/s, compared with 2,186.27 and 124.72 in the previous single observation. [Paired vLLM measurements](../benchmarks/inkling-2-mini_vllm_greedy_logprobs.json)
+
 To prepare the vLLM target mount from the official snapshot, choose an empty output directory and run the following once. The target and draft revisions are listed below. The same W8A8 directory can be passed to the Go pack exporter.
 
 ```bash
