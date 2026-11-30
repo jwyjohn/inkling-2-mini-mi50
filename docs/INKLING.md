@@ -70,6 +70,14 @@ Each row uses a single cold MATH-500 #133 request at temperature zero with DFlas
 | 32,768 | 150 | 2,008.62 | 109.85 | [f4ae1760ae5d](../benchmarks/inkling-2-mini_vllm_parent_tail.json) |
 | 131,072 | 130 | 1,453.44 | 82.73 | [91dc89db84a7](../benchmarks/inkling-2-mini_vllm_long_depth.json) |
 
+### Single-stream DFlash2 sampling in vLLM
+
+The verifier applies the request's logit bias to each target row before repetition penalties. For random sampling it applies min-p after temperature scaling. The bonus row uses the output length the request would have after accepting all proposals. For eligible top-k requests the worker passes the proposed positions and the bonus position through vLLM's existing vocabulary filter together. Raw output logprobs retain the target scores before sampling constraints.
+
+One cold 8,192-token run of MATH-500 #133 used temperature 0.8, top-k 40, top-p 0.9, a fixed seed and three raw logprobs. Decode increased from 31.32 to 40.20 tok/s and prefill measured 1,967.90 and 1,943.10 tok/s respectively. Both versions answered 120° and returned identical token IDs and logprobs across all 179 outputs. Each accepted 137 of 261 proposals in 38 rounds. A 12-token retry reused 8,191 input positions. With min-p 1 and a +70 logit bias for token 15, the new build selected that token 12 times. The prior build selected it zero times. Each timing is one observation, including first use of the sampler. [Paired requests and sampling settings](../benchmarks/inkling-2-mini_vllm_block_sampling.json)
+
+### DFlash2 verification and checkpoint measurements
+
 For synchronous DFlash2 decode, the vLLM worker uploads the token IDs, sequence lengths, discard flag and draft counts together. It takes consecutive positions from a device table. The normal prefill path uses the same input buffers. On the paired 8K chat request, cold decode moved from 123.97 to 125.45 tok/s and exact-prompt replay from 149.28 to 150.74 tok/s. Both builds returned the same 152 tokens on each request and accepted 120 proposals in 31 rounds. In an isolated MI50 timing of 24 input preparations per path, the median time including synchronization fell from 167.7 to 43.4 microseconds. [Verification input measurements](../benchmarks/inkling-2-mini_vllm_verify_inputs.json)
 
 At 128K, emitting the 129 tokens following the first took 1.559 s. At 300 tok/s the same work would need to finish in 0.430 s. A host scheduling trial valued each extra verifier row against the observed token rate of recent fresh draft blocks. This reduced speculative rounds from 28 to 25, while single-token steps rose from 7 to 13. Cold decode took 1.558 s and exact-replay decode fell from 94.61 to 93.68 tok/s. Both versions answered correctly, but their token sequences diverged after the first 84 outputs. The release retains the per-block width policy. [128K trial and counters](../benchmarks/inkling-2-mini_vllm_long_depth.json)

@@ -97,6 +97,16 @@ assert s.count(old) == 1
 # Empty groups allocate no vLLM KV blocks. Keep request hit statistics on
 # the manager while the Inkling worker owns the physical KV and checkpoints.
 p.write_text(s.replace(old, "            enable_caching=self.enable_caching and bool(kv_cache_config.kv_cache_groups),"))
+p = Path("/app/vllm/vllm/v1/sample/logits_processor/__init__.py")
+s = p.read_text()
+old = '        logger.warning(\n            "min_p and logit_bias parameters won\'t work with speculative decoding."'
+assert s.count(old) == 1
+p.write_text(s.replace(old, """        if (vllm_config.model_config.hf_config.model_type == "inkling_mi50"
+                and vllm_config.scheduler_config.max_num_seqs == 1
+                and vllm_config.speculative_config.model == "inkling.dflash.DFlashProposer"):
+            from inkling.sampling import DFlashLogitsProcessors
+            return DFlashLogitsProcessors(vllm_config, device, is_pin_memory)
+""" + old))
 p = Path("/app/vllm/vllm/v1/sample/sampler.py")
 s = p.read_text()
 old = "        num_logprobs = sampling_metadata.max_num_logprobs"
@@ -134,6 +144,36 @@ s = s.replace(old, "                max_num_logprobs=None if inkling_random_bloc
 old = "        raw_target_logits = logits[target_logits_indices]"
 assert s.count(old) == 1
 s = s.replace(old, "        raw_target_logits = logits[:-1] if inkling_random_block else logits[target_logits_indices]")
+old = "        if need_repeat_indices:"
+assert s.count(old) == 1
+s = s.replace(old, """        block_bias = getattr(sampling_metadata.logitsprocs, "apply_block_bias", None)
+        if block_bias is not None:
+            block_bias(logits)
+""" + old)
+old = """        target_logits = apply_sampling_constraints(
+            target_logits,
+            metadata.cu_num_draft_tokens,
+            sampling_metadata,
+        )"""
+assert s.count(old) == 1
+s = s.replace(old, """        if block_filter is not None:
+            target_logits = block_filter(target_logits, sampling_metadata)
+        else:
+""" + indent(old, "    "))
+old = "                max_num_logprobs=None if inkling_random_block else -1,"
+s = s.replace(old, old + """
+                logitsprocs=(processors.bonus_processors(metadata.num_draft_tokens[0])
+                             if block_filter is not None else processors),""")
+start = s.index("        bonus_logits = logits[-1:]")
+end = s.index("        output_token_ids = rejection_sample(", start)
+s = s[:start] + """        processors = sampling_metadata.logitsprocs
+        block_filter = getattr(processors, "filter_block", None)
+        joint = (processors.sample_topk_block(logits, sampling_metadata, self.sampler)
+                 if inkling_random_block and block_filter is not None else None)
+        if joint is not None:
+            target_logits, bonus_token_ids = joint
+        else:
+""" + indent(s[start:end], "    ") + s[end:]
 old = "        if sampling_metadata.max_num_logprobs is not None:\n            logprobs_tensors = self._get_logprobs_tensors("
 assert s.count(old) == 1
 s = s.replace(old, """        if inkling_random_block and sampling_metadata.max_num_logprobs is not None:
