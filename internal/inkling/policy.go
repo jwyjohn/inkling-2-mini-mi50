@@ -9,7 +9,7 @@ type edgeKey struct {
 type evidence struct{ hits, count int }
 type policy struct {
 	costs                     [8]float64
-	short                     bool
+	fullGreedyBlock           bool
 	bins                      map[edgeKey]evidence
 	previous                  []edgeKey
 	bonus                     *edgeKey
@@ -19,11 +19,11 @@ type policy struct {
 	tokens, variance, seconds float64
 }
 
-func newPolicy(anchor int) *policy {
+func newPolicy(anchor int, greedy bool) *policy {
 	short := [8]float64{.0135, .0222, .0254, .0276, .0320, .0345, .0371, .0386}
 	long := [8]float64{.0166, .0352, .0382, .0403, .0492, .0515, .0536, .0551}
 	fraction := min(1., max(0., float64(anchor-8192)/(131072-8192)))
-	p := &policy{short: anchor <= 8192, bins: map[edgeKey]evidence{}}
+	p := &policy{fullGreedyBlock: greedy && anchor <= 8192, bins: map[edgeKey]evidence{}}
 	for i, v := range short {
 		p.costs[i] = v + fraction*(long[i]-v)
 	}
@@ -84,7 +84,7 @@ func (p *policy) refresh(conf []float64, offset int) bool {
 }
 func (p *policy) choose(path []int32, conf []float64, suffix bool, off int, fresh bool) []int32 {
 	n, _, keys := p.best(conf, suffix, off)
-	if p.short && !suffix && off == 0 && n > 0 {
+	if p.fullGreedyBlock && !suffix && off == 0 && n > 0 {
 		n = len(path)
 	}
 	p.previous, p.fresh, p.bonus = keys[:n], fresh, nil

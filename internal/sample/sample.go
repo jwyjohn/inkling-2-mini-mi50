@@ -121,15 +121,56 @@ type cand struct {
 	i int32
 }
 
+// Reverse the IEEE-754 float order for ascending radix passes. Both zero
+// encodings share a key, so a stable pass keeps tied token IDs in input order.
+func scoreKey(v float32) uint32 {
+	if v == 0 {
+		return 0x7fffffff
+	}
+	bits := math.Float32bits(v)
+	if bits>>31 != 0 {
+		return bits
+	}
+	return bits ^ 0x7fffffff
+}
+
+func radixSortScores(candidates []cand) {
+	src, dst := candidates, make([]cand, len(candidates))
+	for shift := uint(0); shift < 32; shift += 8 {
+		var offset [256]int
+		for _, c := range src {
+			offset[byte(scoreKey(c.v)>>shift)]++
+		}
+		total := 0
+		for i, count := range offset {
+			offset[i] = total
+			total += count
+		}
+		for _, c := range src {
+			bucket := byte(scoreKey(c.v) >> shift)
+			dst[offset[bucket]] = c
+			offset[bucket]++
+		}
+		src, dst = dst, src
+	}
+	// Four passes leave the result in candidates.
+}
+
 // topCandidates returns the k largest logits, plus any ties with the k-th, in
 // descending order. A scan with a small buffer costs far less than sorting the vocab.
 func topCandidates(lg []float32, k int) []cand {
 	if k <= 0 || k >= len(lg) {
 		out := make([]cand, 0, len(lg))
+		hasNaN := false
 		for i, v := range lg {
 			if !math.IsInf(float64(v), -1) {
 				out = append(out, cand{v, int32(i)})
+				hasNaN = hasNaN || math.IsNaN(float64(v))
 			}
+		}
+		if len(out) >= 4096 && !hasNaN {
+			radixSortScores(out)
+			return out
 		}
 		sort.Slice(out, func(a, b int) bool {
 			if out[a].v != out[b].v {

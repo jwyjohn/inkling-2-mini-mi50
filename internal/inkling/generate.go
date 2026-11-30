@@ -53,8 +53,9 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 	}
 	res := &model.Result{PromptTokens: n}
-	speculative := req.Params.Greedy() && req.Params.RepetitionPenalty == 1 && req.Params.FrequencyPenalty == 0 && req.Params.PresencePenalty == 0 && len(req.Params.LogitBias) == 0 && len(req.Params.AllowedTokens) == 0 && req.MinTokens == 0
-	e.scores = !speculative || req.Logprobs >= 0
+	speculative := req.Params.RepetitionPenalty == 1 && req.Params.FrequencyPenalty == 0 && req.Params.PresencePenalty == 0 && len(req.Params.LogitBias) == 0 && len(req.Params.AllowedTokens) == 0 && req.MinTokens == 0
+	directGreedy := speculative && req.Params.Greedy()
+	e.scores = !directGreedy || req.Logprobs >= 0
 	old := e.cache
 	e.ResetCache() // A cancelled or failed generation may overwrite the physical rings.
 	start := time.Now()
@@ -132,6 +133,8 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			}
 			sample.Penalize(v, &req.Params, state)
 			step.Token = sample.Draw(v, &req.Params, rng)
+		} else if !directGreedy {
+			step.Token = sample.Draw(raw, &req.Params, rng)
 		}
 		if req.Logprobs >= 0 {
 			step.LogProb, step.Top = sample.LogSoftmaxTop(raw, step.Token, req.Logprobs)
@@ -239,7 +242,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		needFirstContext = false
 	}
 	var lattice table
-	depth := newPolicy(n)
+	depth := newPolicy(n, directGreedy)
 	acceptedLast := 0
 	round := 0
 	latticeStart, available := -8, 0
@@ -312,7 +315,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 				}
 			}
 			proposed = depth.choose(path, confidence, suffix, off, fresh)
-			if memo != nil {
+			if memo != nil && directGreedy {
 				proposed = memo.trim(proposed)
 			}
 			acceptedLast = 0
@@ -346,22 +349,22 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		verified := unsafe.Slice((*int32)(winners), len(block))
 		prevAccepted = true
 		for i, id := range verified {
-			if id < 0 {
-				break
-			}
+			// A stochastic draw can match beyond the device's greedy rejection.
+			// Sample only the next row conditioned on the committed prefix.
+			step := resultStep(id, i)
 			if i < len(proposed) {
-				if id == proposed[i] {
+				if step.Token == proposed[i] {
 					res.Accepted++
 					acceptedLast++
 				} else {
 					prevAccepted = false
-					if memo != nil {
+					if memo != nil && directGreedy {
 						memo.rejected = i
 					}
 				}
 			}
-			more = deliver(resultStep(id, i))
-			if !more {
+			more = deliver(step)
+			if !more || !prevAccepted {
 				break
 			}
 		}

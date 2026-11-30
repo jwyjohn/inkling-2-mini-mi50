@@ -3,6 +3,8 @@ package sample
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
+	"sort"
 	"testing"
 )
 
@@ -142,5 +144,32 @@ func TestLogSoftmaxTop(t *testing.T) {
 	}
 	if len(top) != 1 || top[0].Token != 1 || math.Abs(float64(top[0].Value)-math.Log(0.75)) > 1e-5 {
 		t.Errorf("top %+v", top)
+	}
+}
+
+func TestFullVocabularyOrder(t *testing.T) {
+	// Include ties across radix buckets, both zero encodings, subnormals and
+	// masked logits. The sampler uses this order for the seeded cumulative draw.
+	values := []uint32{0, 1 << 31, 1, 1<<31 | 1, 0x7f800000, 0xff800000}
+	lg := make([]float32, 17000)
+	r := rng()
+	var want []cand
+	for i := range lg {
+		lg[i] = float32(r.NormFloat64())
+		if i%2 == 0 {
+			lg[i] = math.Float32frombits(values[(i/2)%len(values)])
+		}
+		if !math.IsInf(float64(lg[i]), -1) {
+			want = append(want, cand{lg[i], int32(i)})
+		}
+	}
+	sort.Slice(want, func(i, j int) bool {
+		if want[i].v == want[j].v {
+			return want[i].i < want[j].i
+		}
+		return want[i].v > want[j].v
+	})
+	if got := topCandidates(lg, 0); !slices.Equal(got, want) {
+		t.Fatal("full-vocabulary order differs from score and token-ID order")
 	}
 }
