@@ -12,6 +12,13 @@ const (
 	savedDraftRows = 256
 )
 
+type draftCache struct {
+	// written fixes the oldest physical ring position even after a rewind.
+	// shared is the prefix still proven by all intervening target admissions.
+	written, shared      int
+	savedStart, savedEnd int
+}
+
 // Each K/V plane is a contiguous ring. Keep the oldest part of the first
 // complete window until the next request's prefix match is known.
 func (e *Engine) copyDraftRows(first, start, end int, restore bool) {

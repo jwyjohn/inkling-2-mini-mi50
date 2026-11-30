@@ -18,13 +18,13 @@ type promptBoundary struct {
 }
 
 type session struct {
-	parent                                    promptBoundary
-	draftSavedStart, draftSavedEnd            int
-	tokens                                    []int32
-	salt                                      string
-	prompt, written, promptWritten, projected int
-	history                                   []draftStep
-	winner                                    int32
+	parent                         promptBoundary
+	draft                          draftCache
+	tokens                         []int32
+	salt                           string
+	prompt, written, promptWritten int
+	history                        []draftStep
+	winner                         int32
 }
 
 func (e *Engine) ResetCache() { e.cache = session{} }
@@ -198,39 +198,42 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	var memo *draftStep
 	prevAnchor := n - 1
-	// Only a request that actually prepares the draft ring may hand its
-	// frontier to a subsequent request. Sampling and one-token turns can
-	// replace the target session without writing any draft KV.
-	draftUntil := 0
-	draftSavedStart, draftSavedEnd := 0, 0
+	draft := old.draft
+	// Every intervening target turn constrains the same physical draft KV,
+	// including turns which never invoke the proposer.
+	draft.shared = min(draft.shared, hit)
 	needFirstContext := true
 	prepareContext := func(anchor int) {
 		first := max(0, anchor-draftWindow)
 		if !needFirstContext {
-			e.projectContext(max(first, draftUntil), anchor)
-			draftUntil = anchor
+			e.projectContext(max(first, draft.written), anchor)
+			draft.written, draft.shared = anchor, anchor
 			return
 		}
 		at := first
-		liveStart := max(at, old.projected-draftWindow)
-		savedStart := max(at, old.draftSavedStart)
-		savedEnd := min(anchor, hit, liveStart, old.draftSavedEnd)
+		liveStart := max(at, draft.written-draftWindow)
+		savedStart := max(at, draft.savedStart)
+		savedEnd := min(anchor, draft.shared, liveStart, draft.savedEnd)
 		if savedStart < savedEnd {
 			e.projectContext(at, savedStart)
-			e.copyDraftRows(old.draftSavedStart, savedStart, savedEnd, true)
+			e.copyDraftRows(draft.savedStart, savedStart, savedEnd, true)
 			at = savedEnd
 		}
-		liveEnd := min(anchor, old.projected, hit)
+		liveEnd := min(anchor, draft.shared)
 		if liveStart < liveEnd {
 			e.projectContext(at, liveStart)
 			at = liveEnd
 		}
 		e.projectContext(at, anchor)
+		res.DraftWindowRows = anchor - first
+		res.DraftWindowReused = max(0, savedEnd-savedStart) + max(0, liveEnd-liveStart)
+		draft.savedStart, draft.savedEnd = 0, 0
 		if anchor >= draftWindow {
-			draftSavedStart, draftSavedEnd = first, first+savedDraftRows
-			e.copyDraftRows(first, first, draftSavedEnd, false)
+			draft.savedStart, draft.savedEnd = first, first+savedDraftRows
+			e.copyDraftRows(first, first, draft.savedEnd, false)
 		}
-		draftUntil, needFirstContext = anchor, false
+		draft.written, draft.shared = anchor, anchor
+		needFirstContext = false
 	}
 	var lattice table
 	depth := newPolicy(n)
@@ -364,7 +367,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		return nil, err
 	}
 	res.DecodeTime = time.Since(decodeStart)
-	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, projected: draftUntil, draftSavedStart: draftSavedStart, draftSavedEnd: draftSavedEnd, history: steps}
+	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, draft: draft, history: steps}
 	return res, nil
 }
 
