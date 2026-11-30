@@ -152,10 +152,17 @@ s = s.replace(old, old + """
         self._inkling_step_metadata = None
         self._inkling_step_token = None
         self._inkling_verify_metadata = ()
+        self._inkling_verify_inputs = None
         if (self._reuse_inkling_decode_metadata and self.speculative_config is not None
                 and self.speculative_config.method == "custom_class" and self.model_config.enforce_eager
                 and not self.use_async_scheduling):
-            from inkling.vllm_model import build_verification_metadata
+            from inkling.vllm_model import VerificationInputs, build_verification_metadata
+            if (self.speculative_config.model == "inkling.dflash.DFlashProposer"
+                    and self.parallel_config.world_size == self.parallel_config.data_parallel_size == 1
+                    and not self._disable_single_decode_prep_fastpath and not self.model_config.is_hybrid
+                    and not self.is_pooling_model and not self.supports_mm_inputs
+                    and not self.enable_prompt_embeds and not self.uses_mrope and not self.lora_config):
+                self._inkling_verify_inputs = VerificationInputs(self, PIN_MEMORY)
             self._inkling_verify_metadata = build_verification_metadata(self.input_ids.gpu)
         if (self._reuse_inkling_decode_metadata and self.speculative_config is None
                 and not self.use_async_scheduling and not self._disable_single_decode_prep_fastpath):
@@ -164,6 +171,13 @@ s = s.replace(old, old + """
 old = "        self._single_decode_block_table_cache = []"
 assert s.count(old) == 1
 s = s.replace(old, old + "\n        self._inkling_decode_metadata_ready = False")
+old = "        single_decode_inputs = self._try_prepare_single_decode_inputs("
+assert s.count(old) == 1
+s = s.replace(old, """        if self._inkling_verify_inputs is not None:
+            prepared = self._inkling_verify_inputs.prepare(self, scheduler_output, num_scheduled_tokens)
+            if prepared is not None:
+                return prepared
+""" + old)
 # A single full verification block has identity logits indices. All lengths
 # and offsets are fixed by its depth, and the draft IDs follow the anchor.
 old = """            spec_decode_metadata = self._calc_spec_decode_metadata(

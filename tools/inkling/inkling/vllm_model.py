@@ -40,6 +40,73 @@ class SingleDecodeMetadata:
         self.target.copy_(self.source, non_blocking=True)
 
 
+class VerificationInputs:
+    """Stage one synchronous Inkling anchor and its proposals in runner buffers."""
+
+    def __init__(self, runner, pin_memory):
+        import torch
+
+        # Eight header words precede the runner's full-size ID array. Prefill
+        # and the general preparer can still use each buffer independently.
+        with torch.inference_mode(False):
+            host = torch.zeros(8 + runner.max_num_tokens, dtype=torch.int32, pin_memory=pin_memory)
+            device = torch.zeros_like(host, device=runner.device)
+            self.positions = torch.arange(runner.max_model_len, dtype=torch.int64, device=runner.device)
+            for buffer, span in (
+                (runner.query_start_loc, slice(0, 2)),
+                (runner.num_accepted_tokens, slice(5, 6)),
+                (runner.num_scheduled_tokens, slice(6, 7)),
+                (runner.num_decode_draft_tokens, slice(7, 8)),
+                (runner.input_ids, slice(8, None)),
+            ):
+                buffer.cpu, buffer.gpu = host[span], device[span]
+                buffer.np = buffer.cpu.numpy()
+            runner.optimistic_seq_lens_cpu, runner.seq_lens = host[2:3], device[2:3]
+            runner.num_computed_tokens = device[3:4]
+            mask = runner.discard_request_mask
+            mask.cpu, mask.gpu = host[4:5].view(torch.bool)[:1], device[4:5].view(torch.bool)[:1]
+            mask.np = mask.cpu.numpy()
+        self.host, self.device = host, device
+        self.header = host[:8].numpy()
+
+    def prepare(self, runner, output, counts):
+        rows = output.total_num_scheduled_tokens
+        batch = runner.input_batch
+        if (not 1 <= rows <= 8 or batch.num_reqs != 1 or counts[0] != rows
+                or runner.kv_cache_config.kv_cache_groups or batch.req_prompt_embeds
+                or batch.prev_sampled_token_ids is not None or runner._pp_recv_work is not None
+                or runner._lfm3_input_prepare is not None):
+            return None
+        req_id = batch.req_ids[0]
+        start = int(batch.num_computed_tokens_cpu[0])
+        end = start + rows
+        depth = len(output.scheduled_spec_decode_tokens.get(req_id, ()))
+        if (start < batch.num_prompt_tokens[0] or end > len(self.positions) or rows != depth + 1
+                or (not depth and output.scheduled_spec_decode_tokens)):
+            return None
+        if not runner._inkling_decode_metadata_ready:
+            # A general preparation or dummy run may have touched these two
+            # vectors. Every row in this block belongs to request zero.
+            width = min(8, runner.max_num_tokens)
+            runner.req_indices.np[:width] = 0
+            runner.req_indices.copy_to_gpu(width)
+            runner.query_pos.np[:width] = runner.arange_np[:width]
+            runner.query_pos.copy_to_gpu(width)
+            runner._inkling_decode_metadata_ready = True
+        runner._async_draft_token_ids_cpu = None
+        runner._compute_prev_positions(1)
+        self.header[:] = (0, rows, end, start, end < runner.requests[req_id].num_tokens,
+                          batch.num_accepted_tokens_cpu[0], rows, depth or -1)
+        runner.input_ids.np[:rows] = batch.token_ids_cpu[0, start:end]
+        words = 8 + rows
+        self.device[:words].copy_(self.host[:words], non_blocking=True)
+        runner.positions[:rows].copy_(self.positions[start:end], non_blocking=True)
+        if depth:
+            spec = runner._inkling_verify_metadata[depth - 1]
+            return spec.logits_indices, spec, rows
+        return runner.single_decode_logits_indices, None, 1
+
+
 def build_verification_metadata(input_ids):
     """Index views for one synchronous anchor and up to seven proposals."""
     import torch

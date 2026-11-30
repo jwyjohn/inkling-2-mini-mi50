@@ -1,0 +1,103 @@
+{
+  "previous_commit": "b5319480144871c6d9722ca952692a484138177b",
+  "previous_image": "sha256:9c5d7e17d6042efabfe51ddb59d5538555bdaf9f0ac0c4fa3ecc0bc5447cd666",
+  "image": "sha256:358c1cb37a7fb4969ce5c8a7011f6d86d8d8d66738f4bffca5bfab5ecae31b6e",
+  "archive_sha256": "b5a5585c83743f5608deea0bf1112fd35296e364d92ac24c7b0c3a4513697d26",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MI50. Same 8192-token MATH-500 #133 chat prompt at temperature zero on each image, once cold and once as an exact replay. W8A8 target, FP16 DFlash2 and resident session KV. The answer stopped naturally at 120 degrees. All output IDs and prompt IDs matched the retained reference. Prefill uses uncached input tokens. Decode excludes the first output token. One observation per stage and build.",
+  "input_preparation": {
+    "baseline_median_us": 167.7,
+    "candidate_median_us": 43.4,
+    "matched_cases": [
+      [
+        8192,
+        8
+      ],
+      [
+        8194,
+        2
+      ],
+      [
+        131320,
+        8
+      ],
+      [
+        8200,
+        1
+      ],
+      [
+        8204,
+        5
+      ]
+    ],
+    "timed_blocks_per_path": 24,
+    "method": "Actual patched vLLM GPUModelRunner._prepare_inputs on an isolated MI50 runner with one text request and empty KV groups. Compare the generic input path and the Inkling path for the listed [absolute anchor, row count] pairs, including input IDs, positions, request/query indices, sequence and draft counts, discard flag, selected logits indices and draft token IDs. After these checks, time each input path for 24 preparations at anchor 98304, cycling through 8, 5, 2 and 1 rows and synchronizing after each. No target forward in these timings."
+  },
+  "previous": {
+    "cold": {
+      "prompt": 8192,
+      "cached": 0,
+      "generated": 152,
+      "finish": "stop",
+      "wall_s": 5.00876,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "prefill_s": 3.763078,
+      "prefill_tps": 2176.94,
+      "decode_s": 1.218041,
+      "decode_tps": 123.97,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120
+    },
+    "replay": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 152,
+      "finish": "stop",
+      "wall_s": 1.034684,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "prefill_s": 0.003523,
+      "prefill_tps": 283.86,
+      "decode_s": 1.011523,
+      "decode_tps": 149.28,
+      "rounds": 31,
+      "proposed": 147,
+      "accepted": 120
+    }
+  },
+  "current": {
+    "cold": {
+      "prompt": 8192,
+      "cached": 0,
+      "generated": 152,
+      "finish": "stop",
+      "wall_s": 4.996469,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "prefill_s": 3.76463,
+      "prefill_tps": 2176.04,
+      "decode_s": 1.203669,
+      "decode_tps": 125.45,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120
+    },
+    "replay": {
+      "prompt": 8192,
+      "cached": 8191,
+      "generated": 152,
+      "finish": "stop",
+      "wall_s": 1.02498,
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "prefill_s": 0.004081,
+      "prefill_tps": 245.01,
+      "decode_s": 1.001758,
+      "decode_tps": 150.74,
+      "rounds": 31,
+      "proposed": 147,
+      "accepted": 120
+    }
+  }
+}
