@@ -37,7 +37,7 @@ type plan struct {
 	Softcap                       float32
 }
 
-type snapshotBuffers struct{ state, features uint64 }
+type snapshotBuffers struct{ state, features, output uint64 }
 
 type Engine struct {
 	currentSnapshot, parentSnapshot                     snapshotBuffers
@@ -161,7 +161,14 @@ func Open(dir string) (*Engine, error) {
 		}
 		e.slots[name] = e.buffers[r[0]].VA + r[1]
 	}
-	e.currentSnapshot = snapshotBuffers{e.slots["saved"], e.slots["saved_features"]}
+	e.currentSnapshot = snapshotBuffers{state: e.slots["saved"], features: e.slots["saved_features"]}
+	for _, bank := range []*snapshotBuffers{&e.currentSnapshot, &e.parentSnapshot} {
+		row, err := d.Alloc((hidden+vocab+1)*4, kfd.VRAM)
+		if err != nil {
+			return nil, fmt.Errorf("prompt output row: %w", err)
+		}
+		bank.output = row.VA
+	}
 	for _, part := range []struct {
 		name string
 		dst  *uint64
@@ -251,7 +258,7 @@ type targetArgs struct {
 	IDs, Positions, Output, Barrier, Trace, Next, Head, Winners, Selected uint64
 }
 
-func (e *Engine) target(prog string, ids []int32, start int, history bool) (int32, error) {
+func (e *Engine) target(prog string, ids []int32, start int, history bool, promptOutput uint64) (int32, error) {
 	n := len(ids)
 	// Keep the IDs and positions read throughout the resident grid in local VRAM.
 	posOffset := uint64((n*4 + 15) &^ 15)
@@ -262,6 +269,12 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool) (int3
 	}
 	e.copy(e.metadata.VA, e.deviceMetadata.VA, posOffset+uint64(n*8))
 	a := targetArgs{Program: e.slots[prog], Count: int32(e.p.Programs[prog]), Rows: int32(n), IDs: e.deviceMetadata.VA, Positions: e.deviceMetadata.VA + posOffset, Output: e.out.VA}
+	fusedHead := prog == "main" && n >= 32 || prog == "decode" || prog == "greedy"
+	if promptOutput != 0 && fusedHead {
+		// Write the sampled prefill or single-row prompt straight into its
+		// checkpoint. Subsequent decode steps use the ordinary output buffer.
+		a.Output = promptOutput
+	}
 	name, groups := "full", 60
 	if prog == "main" && n >= 32 {
 		name, groups = "prefill", e.p.PrefillGrid
@@ -290,18 +303,15 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool) (int3
 		a.Barrier = e.slots["barrier"]
 	}
 	e.dispatch(name, groups, 1, 256, unsafe.Pointer(&a), unsafe.Sizeof(a))
-	if err := e.wait(); err != nil {
-		return 0, err
-	}
 	if history || prog == "block_verify" {
-		return 0, nil
+		return 0, e.wait()
 	}
-	if prog == "main" && n >= 32 || prog == "greedy" || prog == "decode" {
+	if fusedHead {
 		if e.scores {
-			e.copy(e.out.VA+hidden*4, e.stage.VA, vocab*4)
-			if err := e.wait(); err != nil {
-				return 0, err
-			}
+			e.copy(a.Output+hidden*4, e.stage.VA, vocab*4)
+		}
+		if err := e.wait(); err != nil {
+			return 0, err
 		}
 		return *(*int32)(e.winner.Ptr()), nil
 	}
@@ -312,6 +322,9 @@ func (e *Engine) target(prog string, ids []int32, start int, history bool) (int3
 	e.bank ^= 1
 	b.Next = e.slots["decode_flags"] + uint64(e.bank*240)
 	e.dispatch("short1", 60, 1, 256, unsafe.Pointer(&b), unsafe.Sizeof(b))
+	if promptOutput != 0 {
+		e.copy(e.stage.VA, promptOutput+hidden*4, vocab*4)
+	}
 	if err := e.wait(); err != nil {
 		return 0, err
 	}

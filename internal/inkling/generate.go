@@ -15,7 +15,6 @@ import (
 type promptBoundary struct {
 	length, written int
 	winner          int32
-	scores          []float32
 }
 
 type session struct {
@@ -26,7 +25,6 @@ type session struct {
 	prompt, written, promptWritten, projected int
 	history                                   []draftStep
 	winner                                    int32
-	scores                                    []float32
 }
 
 func (e *Engine) ResetCache() { e.cache = session{} }
@@ -67,9 +65,9 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	}
 	parent := old.parent
 	hit, inherited := 0, 0
-	winner, priorScores := old.winner, old.scores
-	replay := common == n && n == old.prompt && (!e.scores || len(priorScores) == vocab)
-	parentReplay := common == n && n == parent.length && (!e.scores || len(parent.scores) == vocab)
+	winner := old.winner
+	replay := common == n && n == old.prompt
+	parentReplay := common == n && n == parent.length
 	limit := min(common, n-1)
 	switch {
 	case replay:
@@ -79,7 +77,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		hit, inherited = n, parent.written
 		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
 		e.snapshot(n, e.currentSnapshot, true)
-		winner, priorScores = parent.winner, parent.scores
+		winner = parent.winner
 		parent = promptBoundary{}
 		replay = true
 	case limit > old.prompt && (common == len(old.tokens) || limit >= old.written-8):
@@ -96,15 +94,12 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	case parent.length > 0 && limit >= parent.length:
 		hit, inherited = parent.length, parent.written
 		e.snapshot(parent.length, e.parentSnapshot, true)
-	case parent.length == n && common == n && limit >= max(1, parent.written-8):
-		hit, inherited = limit, parent.written
-		e.snapshot(parent.length, e.parentSnapshot, true)
 	}
 	if !replay && old.prompt > 0 && hit >= old.prompt {
 		// The new child will be saved into the other bank. Global KV up to
 		// the parent remains valid while the child appends beyond that prefix.
 		e.currentSnapshot, e.parentSnapshot = e.parentSnapshot, e.currentSnapshot
-		parent = promptBoundary{old.prompt, old.promptWritten, old.winner, old.scores}
+		parent = promptBoundary{old.prompt, old.promptWritten, old.winner}
 	} else if hit < parent.length {
 		parent = promptBoundary{}
 	}
@@ -140,13 +135,16 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 	if !replay {
 		for at := hit; at < n; {
 			end := min(at+e.p.Chunk, n)
+			var promptOutput uint64
+			if end == n {
+				promptOutput = e.currentSnapshot.output
+			}
 			program := "main"
 			switch {
 			case end-at == 1:
-				program = "greedy"
-				if e.scores {
-					program = "decode"
-				}
+				// A single-row prompt still needs its full distribution for a
+				// later replay with new sampling parameters.
+				program = "decode"
 			case end-at <= 8:
 				program = "verify"
 			}
@@ -155,7 +153,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			// convolutions and a draft feature capture. Their effect must have
 			// aged out before the first DFlash proposal consumes the ring.
 			historyOnly := n-end >= featureRows+6
-			winner, err = e.target(program, tokens[at:end], at, historyOnly)
+			winner, err = e.target(program, tokens[at:end], at, historyOnly, promptOutput)
 			if err != nil {
 				return nil, err
 			}
@@ -163,15 +161,15 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		}
 		e.snapshot(n, e.currentSnapshot, false)
 	}
-	var saved []float32
 	step := model.Step{Token: winner}
 	if e.scores {
 		if replay {
-			saved = priorScores
-		} else {
-			saved = slices.Clone(logits)
+			e.copy(e.currentSnapshot.output+hidden*4, e.stage.VA, vocab*4)
+			if err := e.wait(); err != nil {
+				return nil, err
+			}
 		}
-		step = hostSample(saved)
+		step = hostSample(logits)
 	}
 	res.PrefillTime = time.Since(start)
 	decodeStart := time.Now()
@@ -319,7 +317,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			if e.scores {
 				prog = "decode"
 			}
-			id, err := e.target(prog, tokens[anchor:], anchor, false)
+			id, err := e.target(prog, tokens[anchor:], anchor, false, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -333,7 +331,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 			continue
 		}
 		block := append([]int32{tokens[anchor]}, proposed...)
-		if _, err := e.target("block_verify", block, anchor, false); err != nil {
+		if _, err := e.target("block_verify", block, anchor, false, 0); err != nil {
 			return nil, err
 		}
 		written = max(written, anchor+len(block))
@@ -366,7 +364,7 @@ func (e *Engine) Generate(req *model.Request, emit func(model.Step) bool) (*mode
 		return nil, err
 	}
 	res.DecodeTime = time.Since(decodeStart)
-	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, scores: saved, promptWritten: promptWritten, projected: draftUntil, draftSavedStart: draftSavedStart, draftSavedEnd: draftSavedEnd, history: steps}
+	e.cache = session{parent: parent, tokens: slices.Clone(tokens[:len(tokens)-1]), prompt: n, salt: req.Salt, written: written, winner: winner, promptWritten: promptWritten, projected: draftUntil, draftSavedStart: draftSavedStart, draftSavedEnd: draftSavedEnd, history: steps}
 	return res, nil
 }
 
