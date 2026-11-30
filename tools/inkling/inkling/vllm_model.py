@@ -213,7 +213,7 @@ def gather_block_logprobs(scores, sampled, count):
     )
 
 
-def sample_decode_greedy(logits, metadata, spec, sampler):
+def sample_decode_greedy(logits, metadata, spec, sampler, *, defer_block_scores=False):
     from vllm.v1.outputs import SamplerOutput
 
     count = metadata.max_num_logprobs
@@ -235,7 +235,12 @@ def sample_decode_greedy(logits, metadata, spec, sampler):
         # Short prefill groups publish only the final vocabulary row.
         sampled = logits.argmax(dim=-1, keepdim=True).int()
     logprobs = None
-    if count is not None:
+    if count is not None and spec is not None and defer_block_scores:
+        # The synchronous parser knows which verifier rows survived. Attach
+        # the logits to a separate view since they already reference sampled.
+        sampled = sampled.view_as(sampled)
+        sampled._inkling_raw_scores = (logits, count, sampler)
+    elif count is not None:
         logprobs = gather_block_logprobs(sampler.compute_logprobs(logits), sampled, count)
     return SamplerOutput(sampled_token_ids=sampled, logprobs_tensors=logprobs)
 

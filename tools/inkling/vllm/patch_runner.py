@@ -516,7 +516,8 @@ s = s.replace(old, '''            sampler_output = None
                          or not self.use_async_scheduling)):
                 from inkling.vllm_model import sample_decode_greedy
                 sampler_output = sample_decode_greedy(
-                    logits, self.input_batch.sampling_metadata, spec_decode_metadata, self.sampler)
+                    logits, self.input_batch.sampling_metadata, spec_decode_metadata, self.sampler,
+                    defer_block_scores=not self.use_async_scheduling)
             if sampler_output is None:
                 if getattr(logits, "_inkling_winner_only", False):
                     logits = self.model.compute_logits(hidden_states.view_as(hidden_states))

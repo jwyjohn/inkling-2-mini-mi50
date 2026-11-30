@@ -1,0 +1,48 @@
+{
+  "previous_commit": "9eb64ac0a3e76265f24479cc07185659c9dd31c3",
+  "previous_image": "sha256:7b94bb7b4b8a04b6a201308d6d1183a0b07190af109353aa5e60fc9851b53288",
+  "image": "sha256:3b8dbc07ce875330c2eeb13ffce2b0215a443799b17432b8131c5b97494635a9",
+  "archive_sha256": "46cbd846fee96b519cef03df8e2cc9230a307e36299d32412d0147eeea4fdd9d",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One cold chat request per image on a single MI50, using the same 8,192-token MATH-500 #133 input. W8A8 target, FP16 DFlash2, temperature 0, raw top-three output logprobs, natural stop. Prefill includes the first token. Decode counts the following 151. Timings include first-use overhead.",
+  "equivalence": "Identical prompt IDs, output IDs, complete response message, all 152 top-three logprob entries and finish and stop reasons.",
+  "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+  "verifier_rows": {
+    "scheduled": 245,
+    "emitted": 151,
+    "calculation": "Proposed or accepted draft tokens plus one correction or bonus per round. The first output came from prefill."
+  },
+  "previous": {
+    "prompt_tokens": 8192,
+    "cached_tokens": 0,
+    "output_tokens": 152,
+    "wall_s": 6.526083,
+    "logprobs_sha256": "8a2a9220b745284f68bd8b22c720d142b28191c8ae937d5a8e2aa8b03c96e1b5",
+    "answer": "\\boxed{120^\\circ}",
+    "prefill_s": 4.202229,
+    "prefill_tps": 1949.44,
+    "decode_s": 2.2906,
+    "decode_tps": 65.92,
+    "rounds": 31,
+    "proposed": 214,
+    "accepted": 120
+  },
+  "current": {
+    "prompt_tokens": 8192,
+    "cached_tokens": 0,
+    "output_tokens": 152,
+    "wall_s": 6.088418,
+    "logprobs_sha256": "8a2a9220b745284f68bd8b22c720d142b28191c8ae937d5a8e2aa8b03c96e1b5",
+    "answer": "\\boxed{120^\\circ}",
+    "prefill_s": 4.186321,
+    "prefill_tps": 1956.85,
+    "decode_s": 1.869956,
+    "decode_tps": 80.75,
+    "rounds": 31,
+    "proposed": 214,
+    "accepted": 120
+  }
+}
