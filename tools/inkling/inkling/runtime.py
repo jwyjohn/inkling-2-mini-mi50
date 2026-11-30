@@ -2067,6 +2067,13 @@ class Engine:
             sequence_start = positions[0].item() == 0
         if sequence_start:
             self.sequence_id += 1
+            checkpoint = self.prompt_checkpoint
+            if checkpoint is not None:
+                # Every target sequence, including one which never proposes,
+                # caps how much of the last projected draft KV is still valid.
+                checkpoint.draft_shared_until = min(checkpoint.draft_shared_until,
+                                                    checkpoint.pending_draft_prefix)
+                checkpoint.pending_draft_prefix = 0
 
     def forward(self, ids, positions, *, sequence_start=None):
         self._track_feature_sequence(positions, sequence_start)

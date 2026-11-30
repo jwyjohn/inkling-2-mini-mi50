@@ -99,8 +99,10 @@ class VerificationPolicy:
     def __init__(self):
         self.start_sequence(8192)
 
-    def start_sequence(self, anchor):
+    def start_sequence(self, anchor, compact_greedy=False):
         self.short_prompt = anchor <= 8192
+        self.short_greedy = self.short_prompt and compact_greedy
+        self.shortened_bonus = None
         fraction = min(1., max(0., (anchor - 8192) / (131072 - 8192)))
         self.costs = [short + fraction * (long - short)
                       for short, long in zip(self._short, self._long)]
@@ -135,7 +137,7 @@ class VerificationPolicy:
         self.counts[key] = self.counts.get(key, 0) + 1
         self.hits[key] = self.hits.get(key, 0) + matched
 
-    def _best_depth(self, probabilities, source, offset):
+    def _best_depth(self, probabilities, source, offset, prefix_survival=None):
         """Maximize expected verified tokens per second over prefix lengths."""
         keys = []
         expected, survival = 1.0, 1.0
@@ -149,6 +151,8 @@ class VerificationPolicy:
             # to the target quantization and the current decoding workload.
             p = (4 * p + self.hits.get(key, 0)) / (4 + self.counts.get(key, 0))
             survival *= p
+            if prefix_survival is not None:
+                prefix_survival.append(survival)
             expected += survival
             candidate = expected / (self.costs[i + 1] + fixed)
             if candidate >= rate:
@@ -165,12 +169,31 @@ class VerificationPolicy:
         margin = 2 * (max(0., self.fresh_variance) / min(24, self.fresh_samples)) ** .5
         return reuse_rate * self.fresh_seconds < self.fresh_tokens - margin
 
-    def choose(self, path, probabilities, source, offset, fresh=False):
-        best, _, keys = self._best_depth(probabilities, source, offset)
+    def _greedy_depth(self, anchor, survival):
+        # A fully accepted block emits a bonus. Omitting its tail only costs
+        # another step if the target also accepts the first omitted candidate.
+        full = len(survival)
+        best, saving = full, 0.
+        for depth in range(4, full):
+            # Stay in the same verifier geometry and 64-key KV partition.
+            if (anchor + depth) // 64 != (anchor + full) // 64:
+                continue
+            recovery = self._fresh_draft + self._scheduler + self.costs[full - depth - 1]
+            net = self.costs[full] - self.costs[depth] - survival[depth] * recovery
+            if net > saving:
+                best, saving = depth, net
+        return best
+
+    def choose(self, path, probabilities, source, offset, fresh=False, *, anchor):
+        survival = [] if self.short_greedy and source == "draft" and offset == 0 else None
+        best, _, keys = self._best_depth(probabilities, source, offset, survival)
+        self.shortened_bonus = None
         # On short prompts a fresh block has already paid for all mask rows.
         # Truncation can require redrafting after only a few committed tokens.
         if self.short_prompt and source == "draft" and offset == 0 and best:
-            best = len(path)
+            best = len(path) if survival is None else self._greedy_depth(anchor, survival)
+            if best < len(path):
+                self.shortened_bonus = path[best]
         self.previous = keys[:best]
         self.bonus_edge = (keys[best], path[best]) if best < len(path) else None
         self.previous_fresh = fresh

@@ -1,0 +1,354 @@
+from pathlib import Path
+from textwrap import indent
+
+p = Path("/app/vllm/vllm/v1/engine/core.py")
+s = p.read_text()
+old = "if len(kv_cache_config.kv_cache_groups) == 0:"
+assert s.count(old) == 1
+p.write_text(s.replace(old, 'if len(kv_cache_config.kv_cache_groups) == 0 and vllm_config.model_config.hf_config.model_type != "inkling_mi50":'))
+
+# The one-slot cache compares exact token IDs on admission. Hashing paged
+# KV blocks on every accepted token would duplicate this work.
+p = Path("/app/vllm/vllm/v1/engine/core.py")
+s = p.read_text()
+old = "if vllm_config.cache_config.enable_prefix_caching or kv_connector is not None:"
+assert s.count(old) == 1
+p.write_text(s.replace(old, 'if (vllm_config.cache_config.enable_prefix_caching and vllm_config.model_config.hf_config.model_type != "inkling_mi50") or kv_connector is not None:'))
+p = Path("/app/vllm/vllm/v1/core/sched/scheduler.py")
+s = p.read_text()
+old = "        self.kv_cache_manager = KVCacheManager("
+assert s.count(old) == 1
+s = s.replace(old, """        self._inkling_prefix = None
+        if (vllm_config.model_config.hf_config.model_type == "inkling_mi50"
+                and self.cache_config.enable_prefix_caching):
+            from inkling.prefix_cache import SessionPrefix
+            self._inkling_prefix = SessionPrefix(8 if vllm_config.speculative_config else 0)
+""" + old)
+old = "        if connector is not None and connector.supports_divergent_local_hybrid_hits:"
+start = s.index("    def _get_local_prefix_cache_hit(")
+at = s.index(old, start)
+s = s[:at] + """        if self._inkling_prefix is not None:
+            return self.kv_cache_manager.empty_kv_cache_blocks, self._inkling_prefix.match(request), 0, False
+""" + s[at:]
+# A newly admitted session has no draft yet. vLLM normally appends seven
+# placeholder IDs to a one-token hit to fill a captured decode graph.
+old = "                        and num_new_tokens == 1\n                        and not prefill_scheduled"
+assert s.count(old) == 1
+s = s.replace(old, "                        and self._inkling_prefix is None\n" + old)
+old = "                self.running.append(request)"
+assert s.count(old) == 1
+s = s.replace(old, old + """
+                if self._inkling_prefix is not None:
+                    self._inkling_prefix.admit(request, num_computed_tokens)""")
+# Record the tentative end before vLLM subtracts rejected proposals. Those
+# writes determine which preceding convolution and feature rows are still live.
+old = "            request.num_computed_tokens += num_scheduled_token\n"
+assert s.count(old) == 1
+s = s.replace(old, old + """            if self._inkling_prefix is not None and self._inkling_prefix.rewind:
+                self._inkling_prefix.record_write(request.num_computed_tokens)
+""")
+old = "        assert request.is_finished()"
+at = s.index(old, s.index("    def _free_request("))
+s = s[:at] + """        if self._inkling_prefix is not None:
+            self._inkling_prefix.finish(request)
+""" + s[at:]
+old = "        reset_successful = self.kv_cache_manager.reset_prefix_cache()"
+assert s.count(old) == 1
+s = s.replace(old, old + """
+        if reset_successful and self._inkling_prefix is not None:
+            self._inkling_prefix.clear()""")
+p.write_text(s)
+p = Path("/app/vllm/vllm/v1/core/kv_cache_manager.py")
+s = p.read_text()
+old = "            enable_caching=self.enable_caching,"
+assert s.count(old) == 1
+# Empty groups allocate no vLLM KV blocks. Keep request hit statistics on
+# the manager while the Inkling worker owns the physical KV and checkpoints.
+p.write_text(s.replace(old, "            enable_caching=self.enable_caching and bool(kv_cache_config.kv_cache_groups),"))
+p = Path("/app/vllm/vllm/v1/worker/gpu_model_runner.py")
+s = p.read_text()
+start = s.index("            from lfm3_megakernel.greedy_sampler import create_lfm3_greedy_samplers")
+end = s.index("\n        self.num_spec_tokens = 0", start)
+s = s[:start] + '            if vllm_config.model_config.hf_config.model_type != "inkling_mi50":\n' + indent(s[start:end], "    ") + s[end:]
+# This backend owns the KV cache. Empty vLLM attention metadata is normal,
+# and the proposer checks the remaining sequence capacity before each block.
+own_kv = '(self.model_config.hf_config.model_type == "inkling_mi50" and self.speculative_config is not None and self.speculative_config.method == "custom_class")'
+for old, new in [
+    ("if common_attn_metadata is None:\n            return False", "if common_attn_metadata is None:\n            return " + own_kv),
+    ("def propose_draft_token_ids(sampled_token_ids):\n            assert spec_decode_common_attn_metadata is not None", "def propose_draft_token_ids(sampled_token_ids):\n            assert spec_decode_common_attn_metadata is not None or " + own_kv),
+]:
+    assert s.count(old) == 1
+    s = s.replace(old, new)
+# The synchronous custom proposer runs after bookkeeping has appended every
+# sampled ID. Supply the active request's output budget and stop IDs.
+old = '            draft_token_ids = cast(Any, self.drafter).propose('
+assert s.count(old) == 1
+at = s.index(old)
+end = s.index('        elif ', at)
+custom = s[at:end].replace('                slot_mappings=slot_mappings,',
+                           '                slot_mappings=slot_mappings, **request_kwargs,')
+assert custom != s[at:end]
+s = (s[:at] + '            request_kwargs = {}\n'
+     + '            if ' + own_kv + ' and self.input_batch.num_reqs == 1:\n'
+     + '                request_kwargs["request"] = self.requests[self.input_batch.req_ids[0]]\n'
+     + """                if (self._reuse_inkling_decode_metadata and not self.use_async_scheduling
+                        and self.parallel_config.pipeline_parallel_size == 1
+                        and self.parallel_config.data_parallel_size == 1
+                        and self.speculative_config.model == "inkling.dflash.DFlashProposer"):
+                    from inkling.vllm_model import can_use_greedy_winner
+                    request_kwargs["compact_greedy"] = can_use_greedy_winner(self.input_batch.sampling_metadata)
+                    request_kwargs["defer_readback"] = True
+"""
+     + custom + s[end:])
+old = "    def _get_draft_token_ids_cpu(self) -> tuple[list[list[int]], list[str]]:\n"
+assert s.count(old) == 1
+s = s.replace(old, old + """        if self._reuse_inkling_decode_metadata and callable(self._draft_token_ids):
+            # The core has published sampled tokens before this synchronous
+            # post-step. Preserve the request IDs captured at submission.
+            self._draft_token_ids = self._draft_token_ids()
+            return self._draft_token_ids, self._draft_token_req_ids
+""")
+# The single-stream metadata buffers have four constant fields during
+# ordinary decode. Other input preparation and dummy runs can overwrite
+# these shared buffers, so invalidate the cached values at their writers.
+old = "        self._single_decode_block_table_cache: list[tuple[str, int, int] | None] = []"
+assert s.count(old) == 1
+s = s.replace(old, old + """
+        self._reuse_inkling_decode_metadata = (
+            self.model_config.hf_config.model_type == "inkling_mi50"
+            and self.max_num_reqs == 1 and not self.model_config.enable_sleep_mode
+        )
+        self._inkling_session_cache = (self.model_config.hf_config.model_type == "inkling_mi50"
+                                       and self.cache_config.enable_prefix_caching)
+        self._inkling_decode_metadata_ready = False
+        self._inkling_step_metadata = None
+        self._inkling_step_token = None
+        self._inkling_verify_metadata = ()
+        if (self._reuse_inkling_decode_metadata and self.speculative_config is not None
+                and self.speculative_config.method == "custom_class" and self.model_config.enforce_eager
+                and not self.use_async_scheduling):
+            from inkling.vllm_model import build_verification_metadata
+            self._inkling_verify_metadata = build_verification_metadata(self.input_ids.gpu)
+        if (self._reuse_inkling_decode_metadata and self.speculative_config is None
+                and not self.use_async_scheduling and not self._disable_single_decode_prep_fastpath):
+            from inkling.vllm_model import SingleDecodeMetadata
+            self._inkling_step_metadata = SingleDecodeMetadata(self, PIN_MEMORY)""")
+old = "        self._single_decode_block_table_cache = []"
+assert s.count(old) == 1
+s = s.replace(old, old + "\n        self._inkling_decode_metadata_ready = False")
+# A single full verification block has identity logits indices. All lengths
+# and offsets are fixed by its depth, and the draft IDs follow the anchor.
+old = """            spec_decode_metadata = self._calc_spec_decode_metadata(
+                num_draft_tokens, cu_num_tokens
+            )"""
+assert s.count(old) == 1
+s = s.replace(old, """            if (self._inkling_verify_metadata and num_reqs == 1
+                    and 1 <= (depth := int(num_draft_tokens[0])) <= len(self._inkling_verify_metadata)
+                    and total_num_scheduled_tokens == depth + 1):
+                spec_decode_metadata = self._inkling_verify_metadata[depth - 1]
+            else:
+""" + indent(old, "    "))
+old = "                self.query_start_loc.np[1 : num_reqs + 1] = cum_num_tokens"
+assert s.count(old) == 1
+s = s.replace(old, "                self._inkling_decode_metadata_ready = False\n" + old)
+begin = s.index("        self.query_start_loc.np[0] = 0", s.index("    def _try_prepare_single_decode_inputs"))
+end = s.index("        self._compute_prev_positions(1)", begin)
+prep = s[begin:end]
+at_lengths = prep.index("        seq_len = position + 1")
+at_constants = prep.index("        self.req_indices.np[0] = 0")
+constants = prep[:at_lengths].rstrip() + "\n" + prep[at_constants:]
+s = (s[:begin] + "        if not self._inkling_decode_metadata_ready:\n"
+     + indent(constants, "    ") + "            self._inkling_decode_metadata_ready = self._reuse_inkling_decode_metadata\n\n"
+     + prep[at_lengths:at_constants] + s[end:])
+# _prepare_inputs calls the single-step probe for every real model forward.
+# Only the text branch of _preprocess consumes the optional token alias.
+old = '        if self._disable_single_decode_prep_fastpath:'
+assert s.count(old) == 1
+s = s.replace(old, '        self._inkling_step_token = None\n' + old)
+old = '            self.input_ids.cpu[0] = self.input_batch.token_ids_cpu[0, position]\n            copy_input_ids_to_gpu = True'
+assert s.count(old) == 1
+s = s.replace(old, """            if self._inkling_step_metadata is not None and self.model_config.enforce_eager:
+                self._inkling_step_metadata.host_token[0] = self.input_batch.token_ids_cpu[0, position]
+                self._inkling_step_token = self._inkling_step_metadata.device_token
+                copy_input_ids_to_gpu = False
+            else:
+                self.input_ids.cpu[0] = self.input_batch.token_ids_cpu[0, position]
+                copy_input_ids_to_gpu = True""")
+old = '            input_ids = self.input_ids.gpu[:num_input_tokens]\n            inputs_embeds = None'
+assert s.count(old) == 1
+s = s.replace(old, """            if self._inkling_step_token is not None and num_input_tokens == 1:
+                input_ids = self._inkling_step_token
+            else:
+                if self._inkling_step_token is not None:
+                    self.input_ids.gpu[:1].copy_(self._inkling_step_token)
+                input_ids = self.input_ids.gpu[:num_input_tokens]
+            self._inkling_step_token = None
+            inputs_embeds = None""")
+# In ordinary decode the scheduler already knows the two lengths, discard
+# decision and absolute position on the CPU. Their disjoint device views
+# can be refreshed with a single transfer before the resident model call.
+start = s.index("        seq_len = position + 1", begin)
+s = s[:start] + """        if self._inkling_step_metadata is not None:
+            self._inkling_step_metadata.upload(position, position + 1 < self.requests[req_id].num_tokens)
+            self._compute_prev_positions(1)
+            if copy_input_ids_to_gpu:
+                self.input_ids.copy_to_gpu(1)
+            return self.single_decode_logits_indices, None, 1
+
+""" + s[start:]
+# For one request, vLLM selects an increasing suffix of the scheduled rows.
+# When its length equals the whole unpadded input, the selection is identity.
+old = "            model_output = self._model_forward("
+assert s.count(old) == 1
+s = s.replace(old, """            # Synchronous single-stream positions start at the scheduler's
+            # committed CPU count. Async speculation can correct it on device.
+            if (self.model_config.hf_config.model_type == "inkling_mi50"
+                    and self.speculative_config is not None and not self.use_async_scheduling
+                    and num_reqs == 1 and input_ids is not None):
+                model_kwargs = dict(model_kwargs, inkling_sequence_start=bool(
+                    self.input_batch.num_computed_tokens_cpu[0] == 0))
+            if (self.model_config.hf_config.model_type == "inkling_mi50"
+                    and spec_decode_metadata is not None and num_reqs == 1
+                    and input_ids is not None and 2 <= input_ids.shape[0] <= 8
+                    and input_ids.shape[0] == num_tokens_unpadded == logits_indices.shape[0]):
+                from inkling.vllm_model import can_use_greedy_winner
+                selected_only = (self.model_config.enforce_eager and not self.use_async_scheduling
+                    and not self.num_prompt_logprobs and not self.is_pooling_model
+                    and not self.broadcast_pp_output and not scheduler_output.has_structured_output_requests
+                    and not envs.VLLM_COMPUTE_NANS_IN_LOGITS and not self.rejection_sampler.synthetic_mode
+                    and spec_decode_metadata.num_draft_tokens == [num_tokens_unpadded - 1]
+                    and spec_decode_metadata.max_spec_len == num_tokens_unpadded - 1
+                    and can_use_greedy_winner(self.input_batch.sampling_metadata))
+                model_kwargs = dict(model_kwargs, inkling_verify=True, inkling_winner_only=selected_only)
+            elif (self.model_config.hf_config.model_type == "inkling_mi50"
+                    and not self.use_async_scheduling and self.model_config.enforce_eager
+                    and spec_decode_metadata is None and num_reqs == 1 and input_ids is not None
+                    and input_ids.shape[0] == num_tokens_unpadded == logits_indices.shape[0] == 1
+                    and not self.num_prompt_logprobs and not self.is_pooling_model
+                    and not self.broadcast_pp_output and not scheduler_output.has_structured_output_requests
+                    and not envs.VLLM_COMPUTE_NANS_IN_LOGITS):
+                from inkling.vllm_model import can_use_greedy_winner
+                metadata = self.input_batch.sampling_metadata
+                if not any(metadata.spec_token_ids or []) and can_use_greedy_winner(metadata):
+                    model_kwargs = dict(model_kwargs, inkling_winner_only=True)
+            # One ordinary request samples query_start_loc[1] - 1. The custom
+            # proposer reads target features from its separate device ring.
+            elif (self.model_config.hf_config.model_type == "inkling_mi50"
+                    and spec_decode_metadata is None
+                    and num_reqs == 1 and input_ids is not None and not self.num_prompt_logprobs
+                    and not self.is_pooling_model and not self.broadcast_pp_output
+                    and logits_indices.shape[0] == 1
+                    and input_ids.shape[0] == num_tokens_unpadded >= 32):
+                history_only = False
+                prompt_remaining = 0
+                if (not self.use_async_scheduling
+                        and self.model_config.enforce_eager and self.discard_request_mask.np[0]
+                        and not self.input_batch.generators and not scheduler_output.has_structured_output_requests
+                        and not envs.VLLM_COMPUTE_NANS_IN_LOGITS):
+                    from inkling.vllm_model import can_use_greedy_winner
+                    history_only = can_use_greedy_winner(self.input_batch.sampling_metadata)
+                    prompt_remaining = int(self.input_batch.num_prompt_tokens[0]
+                        - self.input_batch.num_computed_tokens_cpu[0] - num_tokens_unpadded)
+                model_kwargs = dict(model_kwargs, inkling_sample_prefill=True, inkling_history_only=history_only,
+                                    inkling_prompt_remaining=prompt_remaining)
+""" + old)
+# Restore before any new-request forward. Snapshot only the last prompt
+# chunk, so ordinary decode and speculative verification enqueue no copies.
+old = "            model_output = self._model_forward("
+assert s.count(old) == 1
+s = s.replace(old, """            checkpoint_length = 0
+            if self._inkling_session_cache and num_reqs == 1:
+                begin = int(self.input_batch.num_computed_tokens_cpu[0])
+                prompt_len = int(self.input_batch.num_prompt_tokens[0])
+                if (scheduler_output.scheduled_new_reqs
+                        or scheduler_output.scheduled_cached_reqs.resumed_req_ids):
+                    last_id = int(self.input_batch.token_ids_cpu[0, prompt_len - 1]) if begin and prompt_len else None
+                    if self.get_model().prompt_checkpoint.begin(begin, prompt_len, last_id):
+                        if num_tokens_unpadded != 1 or spec_decode_metadata is not None:
+                            raise RuntimeError("Prompt checkpoint replay requires one scheduled sampling row")
+                        model_kwargs["inkling_replay_prompt"] = True
+                    model_kwargs["inkling_sequence_start"] = True
+                if (begin < prompt_len and begin + num_tokens_unpadded == prompt_len
+                        and not model_kwargs.get("inkling_replay_prompt")):
+                    checkpoint_length = prompt_len
+""" + old)
+at = s.index(old)
+end = s.index("            )\n", at) + len("            )\n")
+s = s[:end] + """            if checkpoint_length:
+                last_id = int(self.input_batch.token_ids_cpu[0, checkpoint_length - 1])
+                self.get_model().prompt_checkpoint.save(checkpoint_length, model_output, last_id)
+""" + s[end:]
+old = "                sample_hidden_states = hidden_states[logits_indices]\n                logits = self.model.compute_logits(sample_hidden_states)"
+assert s.count(old) == 1
+s = s.replace(old, """                if getattr(hidden_states, "_inkling_history_only", False):
+                    sample_hidden_states, logits = hidden_states, None
+                else:
+                    sample_hidden_states = (hidden_states
+                        if (getattr(hidden_states, "_inkling_block_logits", None) is not None
+                            and hidden_states.shape[0] == logits_indices.shape[0])
+                        else hidden_states[logits_indices])
+                    logits = self.model.compute_logits(sample_hidden_states)""")
+# Recompute scores from the retained hidden row if sampling requirements
+# change after forward. The view drops the cached compact-output attribute.
+old = "        if grammar_output is not None:\n            apply_grammar_bitmask("
+assert s.count(old) == 1
+s = s.replace(old, """        if grammar_output is not None:
+            if getattr(logits, "_inkling_winner_only", False):
+                logits = self.model.compute_logits(hidden_states.view_as(hidden_states))
+            apply_grammar_bitmask(""")
+old = "            sampler_output = self._sample(logits, spec_decode_metadata)"
+assert s.count(old) == 1
+s = s.replace(old, '''            sampler_output = None
+            if getattr(hidden_states, "_inkling_history_only", False):
+                # The single scheduled request has no generated token on this step.
+                sampler_output = SamplerOutput(sampled_token_ids=hidden_states.view(torch.int32).view(1, 0),
+                                               logprobs_tensors=None)
+            elif grammar_output is None and (
+                (spec_decode_metadata is None and getattr(logits, "_inkling_greedy_token", None) is not None)
+                or (spec_decode_metadata is not None and getattr(logits, "_inkling_verified_tokens", None) is not None
+                    and not self.rejection_sampler.synthetic_mode)
+            ):
+                from inkling.vllm_model import sample_decode_greedy
+                sampler_output = sample_decode_greedy(logits, self.input_batch.sampling_metadata, spec_decode_metadata)
+            if sampler_output is None:
+                if getattr(logits, "_inkling_winner_only", False):
+                    logits = self.model.compute_logits(hidden_states.view_as(hidden_states))
+                sampler_output = self._sample(logits, spec_decode_metadata)
+            else:
+                self.input_batch.update_async_output_token_ids()''')
+old = "                if max_gen_len == 1:\n                    # No spec decode tokens."
+assert s.count(old) == 1
+s = s.replace(old, """                if max_gen_len == 0 and getattr(hidden_states, "_inkling_history_only", False):
+                    assert num_reqs == 1 and len(discard_sampled_tokens_req_indices) == 1
+                    self.transfer_event.record()
+                    self.transfer_event.synchronize()
+                    valid_sampled_token_ids = [[]]
+                elif max_gen_len == 1:
+                    # No spec decode tokens.""")
+# The compact verifier publishes accepted IDs to mapped memory on the same
+# stream. Keep vLLM's existing placeholder, vocabulary and discard filtering.
+old = """                    # Includes spec decode tokens.
+                    valid_sampled_token_ids, logprobs_lists = (
+                        RejectionSampler.parse_output(
+                            sampled_token_ids,"""
+assert s.count(old) == 1
+s = s.replace(old, """                    # Includes spec decode tokens.
+                    verified = getattr(sampled_token_ids, "_inkling_host_verified", None)
+                    if verified is not None:
+                        self.transfer_event.record()
+                        self.transfer_event.synchronize()
+                    valid_sampled_token_ids, logprobs_lists = (
+                        RejectionSampler.parse_output(
+                            verified if verified is not None else sampled_token_ids,""")
+compile(s, str(p), "exec")
+# A synchronous resident greedy step can write the int32 winner into
+# mapped host memory. Keep the existing stream completion event before
+# CPU access. Every other sampler uses its ordinary pinned copy.
+old = """        pinned = self.sampled_token_ids_pinned_cpu[: sampled_token_ids.shape[0]]
+        pinned.copy_(sampled_token_ids, non_blocking=True)"""
+assert s.count(old) == 1
+s = s.replace(old, """        pinned = getattr(sampled_token_ids, "_inkling_host_winner", None)
+        if pinned is None:
+            pinned = self.sampled_token_ids_pinned_cpu[: sampled_token_ids.shape[0]]
+            pinned.copy_(sampled_token_ids, non_blocking=True)""")
+p.write_text(s)

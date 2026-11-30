@@ -15,13 +15,28 @@ class SessionPrefix:
         self.prompt_end = 0
         self.written_end = 0
         self.prompt_written_end = 0
+        self.parent_end = self.parent_written_end = 0
 
     def admit(self, request, start=0):
-        # Any admitted request can overwrite the GPU rings, even a cache miss.
+        # Every retained boundary must also be a prefix of the new global KV.
+        parent, parent_written = self.parent_end, self.parent_written_end
         inherited = 0
         if start:
-            inherited = self.written_end if start > self.prompt_end else self.prompt_written_end
+            n = request.num_prompt_tokens
+            primary_replay = start == self.prompt_end - 1 and n == self.prompt_end and (
+                request.prompt_token_ids[-1] == self.tokens[n - 1])
+            parent_replay = start == parent - 1 and n == parent and (
+                request.prompt_token_ids[-1] == self.tokens[n - 1])
+            if not primary_replay and (start == parent or parent_replay):
+                inherited = parent_written
+            else:
+                inherited = self.written_end if start > self.prompt_end else self.prompt_written_end
+            if start >= self.prompt_end and self.prompt_end:
+                parent, parent_written = self.prompt_end, self.prompt_written_end
+        if not start or start < parent:
+            parent = parent_written = 0
         self.clear()
+        self.parent_end, self.parent_written_end = parent, parent_written
         self.owner = request.request_id
         self.written_end = inherited
         self.prompt_written_end = max(inherited, request.num_prompt_tokens)
@@ -34,6 +49,7 @@ class SessionPrefix:
         if self.owner != request.request_id:
             return
         written_end, prompt_written_end = self.written_end, self.prompt_written_end
+        parent, parent_written = self.parent_end, self.parent_written_end
         self.clear()
         if (request.status.name not in ("FINISHED_STOPPED", "FINISHED_LENGTH_CAPPED")
                 or request.resumable or request.prompt_embeds is not None
@@ -48,6 +64,7 @@ class SessionPrefix:
         self.prompt_end = request.num_prompt_tokens
         self.written_end = written_end if written_end >= end else end + self.rewind
         self.prompt_written_end = prompt_written_end
+        self.parent_end, self.parent_written_end = parent, parent_written
 
     def match(self, request):
         ids = request.prompt_token_ids
@@ -82,12 +99,17 @@ class SessionPrefix:
             return limit
         end = min(limit, self.prompt_end)
         earliest = max(1, self.prompt_written_end - self.rewind)
-        if end < earliest or ids[:earliest] != self.tokens[:earliest]:
-            return 0
-        for i in range(earliest, end):
-            if ids[i] != self.tokens[i]:
-                return i
-        return end
+        if end >= earliest and ids[:earliest] == self.tokens[:earliest]:
+            for i in range(earliest, end):
+                if ids[i] != self.tokens[i]:
+                    return i
+            return end
+        # A sibling follow-up can diverge before the latest rewind window.
+        # Its parent has a complete snapshot. Compare every ID up to it.
+        parent = self.parent_end
+        if parent and len(ids) >= parent and ids[:parent] == self.tokens[:parent]:
+            return min(limit, parent)
+        return 0
 
 
 class DraftStep:
@@ -156,12 +178,16 @@ class PromptDraftHistory:
 
 
 class PromptCheckpoint:
-    """One prompt boundary for the sliding KV, convolution and draft rings."""
+    """Current and parent prompt boundaries for the sliding KV, convolution and draft rings."""
 
     def __init__(self):
         self.sizes = {}
         self.length = 0
+        self.parent_length = 0
+        self.parent_output = None
         self.reused_prefix = 0
+        self.pending_draft_prefix = 0
+        self.draft_shared_until = 0
         self.draft_history = None
 
     def reserve(self, key, size):
@@ -182,6 +208,8 @@ class PromptCheckpoint:
         self.saved = torch.empty_like(self.live)
         self.features = engine.features
         self.saved_features = torch.empty_like(self.features) if self.features is not None else None
+        self.parent_saved = torch.empty_like(self.saved)
+        self.parent_features = torch.empty_like(self.features) if self.features is not None else None
         self.last_hidden = None
         at = 0
         for key, n in self.sizes.items():
@@ -241,16 +269,45 @@ class PromptCheckpoint:
             (not self.rewind and prompt_length is None)
             or (prompt_length == self.length and last_token_id is not None
                 and last_token_id == self.last_token_id)))
+        parent_replay = (start > 0 and start == self.parent_length - 1
+                         and prompt_length == self.parent_length and last_token_id is not None
+                         and last_token_id == self.parent_output[0])
+        if parent_replay:
+            # The older prompt is now the active one. Its former descendant
+            # cannot be retained across a different continuation.
+            self.saved, self.parent_saved = self.parent_saved, self.saved
+            self.saved_features, self.parent_features = self.parent_features, self.saved_features
+            self.length = self.parent_length
+            self.last_token_id, self.last_hidden, self.last_scores, self.last_winner = self.parent_output
+            self.draft_history = PromptDraftHistory(self.length) if self.rewind else None
+            replay_last = True
+
         if 0 < start <= self.length:
-            if not replay_last and start < self.length - self.rewind:
-                raise RuntimeError("Prefix hit exceeds the resident prompt checkpoint")
-            self.live.copy_(self.saved, non_blocking=True)
+            if not replay_last and start == self.parent_length:
+                source, features, count = self.parent_saved, self.parent_features, self.parent_length
+            else:
+                if not replay_last and start < self.length - self.rewind:
+                    raise RuntimeError("Prefix hit exceeds the resident prompt checkpoint")
+                source, features, count = self.saved, self.saved_features, self.length
+            self.live.copy_(source, non_blocking=True)
             if self.features is not None:
-                self.features[:self.length].copy_(self.saved_features[:self.length], non_blocking=True)
+                self.features[:count].copy_(features[:count], non_blocking=True)
+
+        if self.length and start >= self.length:
+            # Rotate the two destinations. Saving a new child costs the same
+            # number of copies as saving a single prompt.
+            self.saved, self.parent_saved = self.parent_saved, self.saved
+            self.saved_features, self.parent_features = self.parent_features, self.saved_features
+            self.parent_length = self.length
+            self.parent_output = self.last_token_id, self.last_hidden, self.last_scores, self.last_winner
+        elif not start or start < self.parent_length:
+            self.parent_length = 0
+            self.parent_output = None
         if not replay_last:
             self.length = 0
             self.draft_history = None
         elif self.draft_history is not None:
             self.draft_history.cursor = 0
         self.reused_prefix = self.length if replay_last else start
+        self.pending_draft_prefix = self.reused_prefix
         return replay_last

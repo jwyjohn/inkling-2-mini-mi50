@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
-# Run in a gfx906-capable HIP development environment. The .so files also
-# supply the offline planner's occupancy and schedule qualification functions.
+# With no arguments, refresh the Go device objects and offline planner libraries.
 set -euo pipefail
-cd "$(dirname "$0")"
-libdir=../../tools/inkling/inkling
-for name in libinkling libinkling_prefill; do
-  flags=()
-  if [[ $name == libinkling_prefill ]]; then flags=(-DINKLING_COMPACT_PREFILL=1); fi
-  hipcc -O3 --offload-arch=gfx906 -shared -fPIC engine.hip "${flags[@]}" -o "$libdir/$name.so"
-  uri=$(roc-obj-ls "$libdir/$name.so" | awk '/hipv4.*gfx906/ {print $NF}')
-  [[ -n $uri ]]
-  roc-obj-extract -o - "$uri" > "$name.co.new"
-  mv "$name.co.new" "$name.co"
-done
+dir=$(cd "$(dirname "$0")" && pwd)
+if [[ $# == 2 && $1 == --vllm-libs ]]; then
+  libdir=$(realpath -m "$2")
+elif [[ $# == 0 ]]; then
+  libdir="$dir/../../tools/inkling/inkling"
+else
+  echo "usage: $0 [--vllm-libs OUTPUT_DIRECTORY]" >&2
+  exit 2
+fi
+mkdir -p "$libdir"
+cd "$dir/.."
+source_file="$(basename "$dir")/engine.hip"
+build() {
+  local name=$1
+  shift
+  hipcc -O3 --offload-arch=gfx906 -shared -fPIC "$source_file" "$@" -o "$libdir/$name.so.new"
+  mv "$libdir/$name.so.new" "$libdir/$name.so"
+}
+build libinkling
+build libinkling_prefill -DINKLING_COMPACT_PREFILL=1
+if [[ $# == 2 ]]; then
+  build libinkling_coded -DINKLING_CODED_W13=1
+  build libinkling_coded_prefill -DINKLING_CODED_W13=1 -DINKLING_COMPACT_PREFILL=1
+else
+  for name in libinkling libinkling_prefill; do
+    "$dir/extract-device.sh" "$libdir/$name.so" "$dir/$name.co.new"
+    mv "$dir/$name.co.new" "$dir/$name.co"
+  done
+fi

@@ -2,7 +2,7 @@
 
 # lfm3-1.7b-mi50
 
-This branch also serves Inkling-2-Mini with a separate static Go/KFD executable, single-stream DFlash2 and a mounted weight pack. [Build and run Inkling-2-Mini](docs/INKLING.md)
+This branch serves Inkling-2-Mini through a static Go/KFD executable or vLLM. Both use single-stream DFlash2 and read-only weight mounts. [Build and run Inkling-2-Mini](docs/INKLING.md)
 
 Single-stream inference for [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) on an AMD Radeon Instinct MI50 (gfx906), written in Go.
 

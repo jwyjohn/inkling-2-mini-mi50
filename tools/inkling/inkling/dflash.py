@@ -110,6 +110,11 @@ class DFlashProposer:
         self.kv = torch.empty(
             len(self.layer), 2, WINDOW, 8, HEAD, dtype=torch.float16, device="cuda"
         )
+        # Keep the oldest rows of the first complete draft window. Generation
+        # overwrites these first, even when a follow-up matches the target KV.
+        self.saved_context = (self.kv.new_empty((len(self.layer), 2, 256, 8, HEAD))
+                              if engine.prompt_checkpoint is not None else None)
+        self.saved_start = self.saved_end = 0
         self.freq = 10000.0 ** (-torch.arange(0, HEAD, 2, device="cuda").float() / HEAD)
         entry = engine.index["embed.weight"]
         size = entry["shape"][0] * H * 2
@@ -271,24 +276,52 @@ class DFlashProposer:
             raise RuntimeError(f"DFlash2 linear HIP error {err}")
         return out
 
+    def _copy_saved_context(self, start, end, *, restore):
+        # KV is [layer, K/V, ring position, head, channel]. A logical interval
+        # may straddle physical row zero. The backup itself is chronological.
+        while start < end:
+            row = start % WINDOW
+            count = min(end - start, WINDOW - row)
+            saved = self.saved_context.narrow(2, start - self.saved_start, count)
+            live = self.kv.narrow(2, row, count)
+            dst, src = (live, saved) if restore else (saved, live)
+            dst.copy_(src, non_blocking=True)
+            start += count
+
     def _context(self, engine, anchor):
-        start = max(0, anchor - WINDOW)
-        if engine.sequence_id == self.sequence_id and self.cached_until <= anchor:
+        first = start = max(0, anchor - WINDOW)
+        continuing = engine.sequence_id == self.sequence_id and self.cached_until <= anchor
+        checkpoint = engine.prompt_checkpoint
+        if continuing:
             start = max(start, self.cached_until)
-        elif engine.sequence_id == self.sequence_id + 1 and engine.prompt_checkpoint is not None:
-            # Only the immediately preceding request owns this draft KV ring.
-            # Rows before the retained interval may have wrapped. Rows after
-            # the matched target prefix can belong to a different answer.
-            keep_start = max(start, self.cached_until - WINDOW)
-            keep_end = min(anchor, self.cached_until, engine.prompt_checkpoint.reused_prefix)
-            if keep_start < keep_end:
-                if start < keep_start:
-                    self._project_context(engine, start, keep_start)
-                start = keep_end
+        elif engine.sequence_id > self.sequence_id and checkpoint is not None:
+            # cached_until is the physical frontier. The target may have
+            # confirmed a shorter prefix on any number of intervening turns.
+            shared = min(anchor, checkpoint.draft_shared_until)
+            live_start = max(start, self.cached_until - WINDOW)
+            saved_start = max(start, self.saved_start)
+            saved_end = min(shared, live_start, self.saved_end)
+            if saved_start < saved_end:
+                if start < saved_start:
+                    self._project_context(engine, start, saved_start)
+                self._copy_saved_context(saved_start, saved_end, restore=True)
+                start = saved_end
+            live_end = min(shared, self.cached_until)
+            if live_start < live_end:
+                if start < live_start:
+                    self._project_context(engine, start, live_start)
+                start = live_end
         if start < anchor:
             self._project_context(engine, start, anchor)
+        if not continuing:
+            self.saved_start = self.saved_end = first
+            if self.saved_context is not None and anchor >= WINDOW:
+                self.saved_end = first + self.saved_context.shape[2]
+                self._copy_saved_context(first, self.saved_end, restore=False)
         self.sequence_id = engine.sequence_id
         self.cached_until = anchor
+        if checkpoint is not None:
+            checkpoint.draft_shared_until = anchor
 
     def _project_context(self, engine, at, end):
         stream = torch.cuda.current_stream().cuda_stream
@@ -427,7 +460,7 @@ class DFlashProposer:
     @torch.inference_mode()
     def propose(
         self, sampled_token_ids, num_tokens_no_spec, token_ids_cpu, slot_mappings=None,
-        request=None, *, defer_readback=False,
+        request=None, *, defer_readback=False, compact_greedy=False,
     ):
         if not sampled_token_ids or not sampled_token_ids[0]:
             return [[] for _ in sampled_token_ids]
@@ -456,7 +489,7 @@ class DFlashProposer:
         if same_round:
             self.policy.observe(len(sampled) - 1, anchor_id)
         else:
-            self.policy.start_sequence(anchor)
+            self.policy.start_sequence(anchor, compact_greedy)
         self.previous_anchor = anchor
         self.last_sequence = seq
 
@@ -484,6 +517,7 @@ class DFlashProposer:
             # A target correction changes the hidden features conditioning all
             # remaining mask positions, even when the new anchor is shortlisted.
             if (same_round and len(sampled) - 1 == len(self.policy.previous)
+                    and (self.policy.shortened_bonus is None or self.policy.shortened_bonus == anchor_id)
                     and self.sequence_id == seq and self.lattice is not None
                     and 0 < offset < len(self.lattice)):
                 rank = next(
@@ -544,7 +578,7 @@ class DFlashProposer:
                 path, probabilities = path[:i], probabilities[:i]
                 break
         selected = self.policy.choose(
-            path, probabilities, source, offset, fresh
+            path, probabilities, source, offset, fresh, anchor=self.previous_anchor
         )
         if step is not None:
             selected = step.trim_rejected_tail(selected)

@@ -44,6 +44,38 @@ On the chat follow-up above, the 26 new tokens ran in groups of 8, 8, 8 and 2. P
 
 During compact prefill the Go worker can sleep until KFD reports GPU completion. The queue owns an auto-reset event, and the worker checks the AQL signal after each wake. The shared event mailbox occupies 32 KiB of host-visible memory. If event creation is unavailable the server logs the reason and uses polling. DFlash2 proposals, verification and single-token decode keep their low-latency polling path. [AMD signal ABI](https://github.com/ROCm/ROCR-Runtime/blob/amd-staging/runtime/hsa-runtime/inc/amd_hsa_signal.h) · [Linux KFD event implementation](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdkfd/kfd_events.c)
 
+## Serve through vLLM
+
+The vLLM image uses the same frozen gfx906 device programs as the Go service. The image installs the release HIP host libraries from `tools/inkling/vllm/lib`. Its build checks that the device objects embedded in the two standard libraries are byte-identical to the ones embedded in Go. The model adapter registers `InklingMI50ForCausalLM` with vLLM. The vLLM scheduler and worker coordinate prefix hits with the target and draft state. The default command enables single-stream DFlash2 with a W8A8 target, an FP16 draft, an 8,192-token prefill chunk and 131,328 total positions.
+
+Build from the repository root using the LFM3 project's local `local/lfm3-gfx906:v2-slim` runtime image. To compile the four HIP libraries separately in its gfx906 development environment, run `kernels/inkling/build.sh --vllm-libs /path/to/output`. Clang includes build-specific symbol names in the linked files. The final image contains vLLM, the plugin, HIP libraries and conversion tools. Supply the target and draft weights at startup.
+
+```bash
+docker build -f tools/inkling/vllm/Dockerfile -t local/lfm3-inkling:vllm .
+docker run --rm --device /dev/kfd --device /dev/dri --ipc=host \
+  --mount type=bind,src=/path/to/mi50-channel-output,dst=/models/Inkling-2-Mini-MI50,readonly \
+  --mount type=bind,src=/path/to/Inkling-2-Mini-DFlash2,dst=/models/Inkling-2-Mini-DFlash2,readonly \
+  -p 127.0.0.1:18150:8000 local/lfm3-inkling:vllm
+```
+
+On MATH-500 #133, the greedy vLLM verifier accepted 120 of 182 proposals over 31 rounds at 8K. Earlier vLLM scheduling verified 214 proposals for the same 120 accepts. The current cold request measured 2,145.45 prefill and 124.71 decode tok/s. The previous vLLM release measured 2,179.88 and 118.25 on the same input IDs. A follow-up hit 8,192 of 8,229 prompt tokens and reached 144.85 decode tok/s. Both turns returned all 152 and 144 reference output IDs respectively. Each rate is a single observation. [vLLM integration measurements](../benchmarks/inkling-2-mini_vllm_port.json)
+
+To prepare the vLLM target mount from the official snapshot, choose an empty output directory and run the following once. The target and draft revisions are listed below. The same W8A8 directory can be passed to the Go pack exporter.
+
+```bash
+mkdir -p /path/to/mi50-channel-output
+docker run --rm --device /dev/kfd --device /dev/dri --ipc=host \
+  --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /dev/kfd)" \
+  --mount type=bind,src=/path/to/Inkling-2-Mini,dst=/target,readonly \
+  --mount type=bind,src=/path/to/mi50-channel-output,dst=/output \
+  --entrypoint sh local/lfm3-inkling:vllm -ec '
+    cd /opt/inkling-pack
+    python3 pack.py /target /output --w13-scale channel --w2-scale channel
+    python3 pack_verify.py /target /output
+    python3 metadata.py /target /output
+  '
+```
+
 ## Prepare the mounted directory once
 
 The exporter accepts either the official target snapshot or an existing `mi50-channel-output` directory containing `verify-projections.pack`. Use target revision `c9d028302cd0f035fdf8e7e91f089a4ce94d2195` and draft revision `4f9088ea66c21f2b99ed657d1941c306b03e84d2`. The default plan supports 131,328 total positions and 8,192 tokens per prefill chunk. [Target snapshot](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/c9d028302cd0f035fdf8e7e91f089a4ce94d2195) · [DFlash2 snapshot](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/tree/4f9088ea66c21f2b99ed657d1941c306b03e84d2)
@@ -56,9 +88,9 @@ Run the one-time conversion with the MI50 free. From official weights the export
 
 Converting the pinned snapshots on the 16 GiB host reproduced the pack used in the MI50 chat check byte for byte. This comparison covered the 28,088,377,696-byte tensor file, the plan with 38,925 relocations, the tokenizer files, chat template and generation configuration.
 
-The helper uses the local `local/inkling-2-mini-mi50:w8a8` release image and checks its two HIP libraries. It runs this branch's offline planner with those libraries. The planner applies the target's device layouts, converts the draft checkpoint to FP16, and writes instruction streams, tensor offsets and relocations. The Go loader uploads them and binds the addresses for its own GPU process. Only the exporter needs ROCm, PyTorch and Python.
+Set `INKLING_PACK_IMAGE=local/lfm3-inkling:vllm` to use this branch’s vLLM image for export. The helper also supports its original default image, `local/inkling-2-mini-mi50:w8a8`, and checks the two HIP libraries before export. It runs this branch's offline planner with those libraries. The planner applies the target's device layouts, converts the draft checkpoint to FP16, and writes instruction streams, tensor offsets and relocations. The Go loader uploads them and binds the addresses for its own GPU process. For the Go deployment, ROCm, PyTorch and Python run during export. The Go serving process talks directly to KFD.
 
-Alternatively, in the gfx906 development environment with hipcc, roc-obj tools, ROCm PyTorch, NumPy and safetensors installed, build the planner libraries and run it directly:
+Alternatively, in the gfx906 development environment with hipcc, GNU objcopy, the ROCm clang-offload-bundler, ROCm PyTorch, NumPy and safetensors installed, build the planner libraries and run it directly:
 
 ```bash
 kernels/inkling/build.sh

@@ -1,0 +1,64 @@
+{
+  "source_runtime_commit": "6548d71",
+  "previous_vllm_image": "sha256:b0e4dd9d113f494ed320f51ce92eda17b435a94d6c674aa6b706196e0a01f849",
+  "image": "sha256:902f8c28537195a8e3ef9e9505f27af5610ff7cc7079044a20e5b48821740b4f",
+  "archive_sha256": "3b0ac0a32904125f6bd0fac22d2195626c5c07a660bcb013c1d03d7f0d02c473",
+  "kernel_sha256": {
+    "libinkling.co": "0ef3b2fc76e5fea60e63891402c9cbb92d0cb11e8bc79cd7f1658ebb24cca5e0",
+    "libinkling_prefill.co": "ebb3902d68d120d02e17123506f467210302817224abcc338a655ac35a402d0b"
+  },
+  "method": "One MATH-500 #133 conversation through the default vLLM Docker entry point on one 32 GiB MI50. Read-only W8A8 target and FP16 DFlash2 mounts. The cold /v1/chat/completions request and its same-session follow-up use temperature zero. Both rendered prompts and all output IDs matched stored cold references. SHA-256 below encodes IDs as little-endian int32. Prefill counts uncached input, decode excludes the first output token. Rates use serving-process timings. Each turn is a single observation.",
+  "historical_cold": {
+    "prefill_tps": 2179.88,
+    "decode_tps": 118.25,
+    "timing_source": "Prior vLLM release, same frozen 8192 input IDs through /v1/completions; dflash-intervening-turn.json. Draft counts below come from the same prompt on the earlier vLLM chat build in dflash-live-tail-rewind.json.",
+    "rounds": 31,
+    "proposed": 214,
+    "accepted": 120
+  },
+  "requests": {
+    "cold": {
+      "prompt": 8192,
+      "cached": 0,
+      "computed": 8192,
+      "output": 152,
+      "answer": "\\boxed{120^\\circ}",
+      "prompt_ids_sha256": "6dbbcec3fcc0b0c21d96ba35bea7817cc2867690a36ec67026c4b38fc8e94194",
+      "output_ids_sha256": "4e7f52b4b38386ef4a2ecfd85c2e3c6e2854485ffccbd709d729f6d2bc2fc8d9",
+      "prefill_s": 3.818316,
+      "prefill_tps": 2145.45,
+      "decode_s": 1.210819,
+      "decode_tps": 124.71,
+      "rounds": 31,
+      "proposed": 182,
+      "accepted": 120
+    },
+    "followup": {
+      "prompt": 8229,
+      "cached": 8192,
+      "computed": 37,
+      "output": 144,
+      "answer": "\\boxed{60^\\circ}",
+      "prompt_ids_sha256": "d107dd6c277f392a1dcafae5bde6e6c75c83ae98615d075ac0fd8261ac518498",
+      "output_ids_sha256": "adfaf626baef3ed77b463e7f2a499dd49effa044900ea0beb5b445e8944365e4",
+      "prefill_s": 0.13803,
+      "prefill_tps": 268.06,
+      "decode_s": 0.987229,
+      "decode_tps": 144.85,
+      "rounds": 26,
+      "proposed": 149,
+      "accepted": 117
+    }
+  },
+  "native_pack_export": {
+    "source": "The branch vLLM image using the existing channel-output W8A8 target and the pinned FP16 DFlash2 snapshot. Each listed file compared byte for byte with the mounted native release pack.",
+    "matching_file_bytes": {
+      "chat_template.jinja": 6868,
+      "generation_config.json": 98,
+      "plan.json": 943467,
+      "tensors.bin": 28088377696,
+      "tokenizer.json": 26178678,
+      "tokenizer_config.json": 13235
+    }
+  }
+}

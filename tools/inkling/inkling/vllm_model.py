@@ -1,0 +1,202 @@
+from torch import nn
+
+from .runtime import Engine
+
+
+class SingleDecodeMetadata:
+    """Upload the changing fields of one synchronous decode step together."""
+
+    def __init__(self, runner, pin_memory):
+        import torch
+
+        # Two int32 lengths, a boolean, one int32 token ID, then the
+        # int64 position. The positions tensor continues beyond the record
+        # so prefill and dummy runs can use their ordinary contiguous views.
+        with torch.inference_mode(False):
+            host = torch.zeros(3, dtype=torch.int64, pin_memory=pin_memory)
+            device = torch.zeros(runner.max_num_tokens + 2, dtype=torch.int64,
+                                 device=runner.device)
+            runner.seq_lens = device[:1].view(torch.int32)[:1]
+            runner.num_computed_tokens = device[:1].view(torch.int32)[1:]
+            runner.positions = device[2:]
+            runner.optimistic_seq_lens_cpu = host[:1].view(torch.int32)[:1]
+            mask = runner.discard_request_mask
+            mask.gpu = device[1:2].view(torch.bool)[:1]
+            mask.cpu = host[1:2].view(torch.bool)[:1]
+            mask.np = mask.cpu.numpy()
+        self.target = device[:3]
+        self.source = host
+        self.lengths = host[:1].view(torch.int32).numpy()
+        self.host_token = host.view(torch.int32)[3:4].numpy()
+        self.device_token = device[:2].view(torch.int32)[3:4]
+        self.discard = mask.np
+        self.position = host[2:].numpy()
+
+    def upload(self, position, discard):
+        self.lengths[0] = position + 1
+        self.lengths[1] = position
+        self.discard[0] = discard
+        self.position[0] = position
+        self.target.copy_(self.source, non_blocking=True)
+
+
+def build_verification_metadata(input_ids):
+    """Index views for one synchronous anchor and up to seven proposals."""
+    import torch
+    from vllm.v1.spec_decode.metadata import SpecDecodeMetadata
+
+    rows = min(8, input_ids.numel())
+    with torch.inference_mode(False):
+        counts = torch.arange(rows + 1, dtype=torch.int32, device=input_ids.device)
+        indices = torch.arange(rows, dtype=torch.int64, device=input_ids.device)
+    # The runner installs the scheduled IDs before forward and consumes the
+    # rejection metadata before this single stream starts the next step.
+    return tuple(
+        SpecDecodeMetadata(
+            draft_token_ids=input_ids[1:depth + 1],
+            num_draft_tokens=[depth],
+            cu_num_draft_tokens=counts[depth:depth + 1],
+            cu_num_sampled_tokens=counts[depth + 1:depth + 2],
+            target_logits_indices=counts[:depth],
+            bonus_logits_indices=counts[depth:depth + 1],
+            logits_indices=indices[:depth + 1],
+        )
+        for depth in range(1, rows)
+    )
+
+
+def can_use_greedy_winner(metadata):
+    from vllm.v1.sample.logits_processor.builtin import (
+        LogitBiasLogitsProcessor, MinTokensLogitsProcessor,
+    )
+
+    if (not metadata.all_greedy or not metadata.no_penalties
+            or metadata.max_num_logprobs is not None or metadata.logprob_token_ids
+            or metadata.allowed_token_ids_mask is not None or metadata.bad_words_token_ids):
+        return False
+    holder = metadata.thinking_budget_state_holder
+    if holder is not None and holder.has_tracked_requests():
+        return False
+    for processor in metadata.logitsprocs.non_argmax_invariant:
+        if type(processor) is LogitBiasLogitsProcessor and not processor.biases:
+            continue
+        if type(processor) is MinTokensLogitsProcessor and not processor.min_toks:
+            continue
+        return False
+    return True
+
+
+def sample_decode_greedy(logits, metadata, spec=None):
+    from vllm.v1.outputs import SamplerOutput
+    if spec is None:
+        sampled = getattr(logits, "_inkling_greedy_token", None)
+        if sampled is None or any(metadata.spec_token_ids or []):
+            return None
+    else:
+        sampled = getattr(logits, "_inkling_verified_tokens", None)
+        if (sampled is None or spec.num_draft_tokens != [len(logits) - 1]
+                or spec.max_spec_len + 1 != len(logits)):
+            return None
+    if not can_use_greedy_winner(metadata):
+        return None
+    return SamplerOutput(sampled_token_ids=sampled, logprobs_tensors=None)
+
+
+class InklingMI50ForCausalLM(nn.Module):
+    def __init__(self, *, vllm_config, prefix=""):
+        super().__init__()
+        config = vllm_config
+        if (
+            config.scheduler_config.max_num_seqs != 1
+            or config.parallel_config.world_size != 1
+        ):
+            raise ValueError(
+                "This cache layout requires one GPU and one sequence"
+            )
+        prefix_caching = config.cache_config.enable_prefix_caching
+        if prefix_caching and (config.scheduler_config.async_scheduling
+                               or config.model_config.enable_sleep_mode
+                               or config.kv_transfer_config is not None):
+            raise ValueError("MI50 prefix caching requires a synchronous resident worker with local KV")
+        spec = config.speculative_config
+        if spec is not None and (
+            spec.method != "custom_class"
+            or spec.model != "inkling.dflash.DFlashProposer"
+            or spec.num_speculative_tokens != 7
+        ):
+            raise ValueError("Inkling MI50 supports the seven-token DFlash2 proposer")
+        self.engine = Engine(
+            config.model_config.model,
+            config.model_config.max_model_len,
+            config.scheduler_config.max_num_batched_tokens,
+            draft_block=8 if spec is not None else 0,
+            prefix_caching=prefix_caching,
+            synchronous_readback=(config.model_config.enforce_eager
+                                  and not config.scheduler_config.async_scheduling
+                                  and not config.model_config.enable_sleep_mode),
+        )
+        self.prompt_checkpoint = self.engine.prompt_checkpoint
+        self._decode_logits = None
+
+    def embed_input_ids(self, input_ids):
+        import torch
+
+        info = self.engine.index["embed.weight"]
+        base, size = info["offset"], info["shape"][0] * info["shape"][1] * 2
+        table = (
+            self.engine.blob[base : base + size]
+            .view(torch.float16)
+            .view(*info["shape"])
+        )
+        return table[input_ids.long()]
+
+    def forward(
+        self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None,
+        inkling_verify=False, inkling_sample_prefill=False, inkling_sequence_start=None,
+        inkling_history_only=False, inkling_winner_only=False, inkling_prompt_remaining=0,
+        inkling_replay_prompt=False,
+    ):
+        if inputs_embeds is not None or input_ids is None:
+            raise ValueError("Inkling MI50 requires token IDs")
+        self._decode_logits = None
+        if inkling_replay_prompt:
+            self.engine._track_feature_sequence(positions, inkling_sequence_start)
+            return self.prompt_checkpoint.replay_hidden(inkling_winner_only)
+        if inkling_verify:
+            hidden, logits = self.engine.verify_block(
+                input_ids, positions, sequence_start=inkling_sequence_start, winner_only=inkling_winner_only)
+            hidden._inkling_block_logits = logits
+            return hidden
+        if self.engine.decode is not None and len(input_ids) == 1:
+            hidden, self._decode_logits = self.engine.decode_token(
+                input_ids, positions, sequence_start=inkling_sequence_start, winner_only=inkling_winner_only)
+            hidden._inkling_block_logits = self._decode_logits
+            return hidden
+        if inkling_sample_prefill and self.engine.prefill_head is not None:
+            # After the final KV write, each of two four-tap convolutions can
+            # affect three subsequent rows. All six have to leave the draft
+            # feature ring before the first sample can use this shortcut.
+            if inkling_history_only and (self.engine.features is None or
+                    (self.engine.prefill_kv_prefix_count and
+                     inkling_prompt_remaining >= len(self.engine.features) + 6)):
+                empty = self.engine.prefill_history(input_ids, positions, sequence_start=inkling_sequence_start)
+                empty._inkling_history_only = True
+                return empty
+            hidden, logits = self.engine.prefill_last_token(input_ids, positions, sequence_start=inkling_sequence_start)
+            hidden._inkling_block_logits = logits
+            return hidden
+        return self.engine.forward(input_ids, positions, sequence_start=inkling_sequence_start)
+
+    def compute_logits(self, hidden_states):
+        block = getattr(hidden_states, "_inkling_block_logits", None)
+        if block is not None:
+            self._decode_logits = None
+            return block
+        logits, self._decode_logits = self._decode_logits, None
+        if logits is not None and len(hidden_states) == 1:
+            return logits
+        return self.engine.logits(hidden_states)
+
+    def load_weights(self, weights):
+        # Engine loaded the packed device blob during construction.
+        return set()
